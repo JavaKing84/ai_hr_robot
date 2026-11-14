@@ -240,6 +240,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ),
         )
 
+    # 把「会对外产生后果的开关」在启动时打一次：配置漂移不会报错，只会悄悄改行为。
+    guard = settings.outbound_guard
+    logger.info("security.outbound_guard", extra=log_extra(**guard))
+    if guard["unguarded_outbound"]:
+        logger.warning(
+            "security.outbound_unguarded",
+            extra=log_extra(
+                hint=(
+                    "当前是真实发信 + 面试通知无需确认：群里任何一句话都可能给真人"
+                    "发一封不可撤回的邮件。开发/演示环境请把 "
+                    "MAIL_MODE=mock 或 INTERVIEW_NOTICE_REQUIRE_CONFIRM=true"
+                )
+            ),
+        )
+
     scheduler: AsyncIOScheduler | None = None
     if settings.scheduler_enabled:
         scheduler = build_scheduler(container)

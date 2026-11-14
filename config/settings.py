@@ -82,11 +82,12 @@ class Settings(BaseSettings):
     feishu_mention_open_ids: str = ""
 
     # 面试通知确认闸门：True=挂起等 HR 确认后发；False=主管给名单即发。
-    # 默认 False（2026-11-14 改）：主管在群里已经点明「谁 + 什么时间」，
-    # 再回一条「请确认全发 / 确认1,3 / 取消」是让他把同一件事说第二遍。
-    # 防误发靠的是邮件通道本身——幂等 Message-ID、mock 模式、失败不推进状态。
-    # 需要人工复核的场景（例如批量导入后自动约面）再显式打开。
-    interview_notice_require_confirm: bool = False
+    #
+    # 2026-11-14 晚改回 True。当天早些时候为了「别让主管把同一件事说两遍」把它关掉了，
+    # 代价是：主管在群里说错一个名字，就有一封不可撤回的面试邮件发到真人邮箱。
+    # 开发阶段的库和邮箱都是真的，这个风险不对称——多问一句只是麻烦，发错一封是对外事故。
+    # 需要批量自动约面时再显式打开，并自己承担误发。
+    interview_notice_require_confirm: bool = True
 
     # 确认请求发给谁；留空则发给该岗位主管，填了统一发给这个 HR。
     hr_feishu_open_id: str = ""
@@ -258,6 +259,27 @@ class Settings(BaseSettings):
     @property
     def feishu_live(self) -> bool:
         return self.feishu_mode == "live"
+
+    @property
+    def outbound_guard(self) -> dict[str, object]:
+        """对外动作的**生效**边界：启动日志与 ``/health`` 共用这一份。
+
+        为什么要有它：``.env`` 里显式写的值优先级高于代码默认值，
+        于是"改了代码里的默认值、以为行为变了"这类事故不会报任何错。
+        2026-11-14 就发生过一次：``SEMANTIC_SHADOW`` 代码里改成 False、
+        ``.env`` 里还留着 true，五个岗位配的语义权重实际生效为 0。
+
+        把三个会对外产生后果的开关打在一处，比事后翻代码猜要快得多。
+        """
+        return {
+            "mail_mode": self.mail_mode,
+            "feishu_mode": self.feishu_mode,
+            "feishu_push_target": self.feishu_push_target,
+            "interview_notice_confirm": self.interview_notice_require_confirm,
+            "semantic_shadow": self.semantic_shadow,
+            # 真实发信 + 无人工确认 = 一条群消息就能给真人发不可撤回的邮件
+            "unguarded_outbound": self.mail_live and not self.interview_notice_require_confirm,
+        }
 
     def ensure_dirs(self) -> None:
         for path in (

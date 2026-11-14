@@ -87,6 +87,9 @@ def create_app(settings: Settings | None = None, container: Container | None = N
                 "feishu_mode": current.settings.feishu_mode,
                 "mail_mode": current.settings.mail_mode,
                 "llm_enabled": current.settings.llm_enabled,
+                # 对外动作的生效边界（语义分是否参与、面试通知是否需要确认）。
+                # 放在健康检查里是因为「配置漂移」不会报错，只会悄悄改变行为。
+                "outbound_guard": current.settings.outbound_guard,
                 "company": current.company_config.company.name,
                 "positions": len(current.company_config.positions),
                 # 「有没有鉴权」必须在健康检查里看得见：disabled 就是生产风险
