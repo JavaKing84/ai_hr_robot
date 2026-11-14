@@ -33,6 +33,8 @@ _STAGE_OF: dict[str, str] = {
     CandidateStatus.PARSED: "received",
     CandidateStatus.SCREENED_PASSED: "screened_passed",
     CandidateStatus.SCREENED_REJECTED: "screened_rejected",
+    # 待复核既不算通过也不算淘汰：单独一个桶，HR 才知道「还有 3 个人在等人看」
+    CandidateStatus.NEEDS_REVIEW: "needs_review",
     CandidateStatus.DISPATCHED: "dispatched",
     CandidateStatus.SUPERVISOR_FEEDBACK: "supervisor_feedback",
     CandidateStatus.INTERVIEW_PENDING_CONFIRM: "interview_pending_confirm",
@@ -42,9 +44,11 @@ _STAGE_OF: dict[str, str] = {
     CandidateStatus.COMPLETED: "completed",
 }
 
-#: 视为「筛选通过」的终态集合（daily.passed 用）：只要没被淘汰就算通过
+#: 视为「筛选通过」的终态集合（daily.passed 用）：只要没被淘汰、也没在等人工复核，就算通过
 _PASSED_STATUSES = tuple(
-    status for status in _STAGE_OF if status != CandidateStatus.SCREENED_REJECTED
+    status
+    for status in _STAGE_OF
+    if status not in (CandidateStatus.SCREENED_REJECTED, CandidateStatus.NEEDS_REVIEW)
 )
 
 

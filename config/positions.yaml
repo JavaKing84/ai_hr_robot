@@ -6,6 +6,16 @@
 #   - supervisor.email：18786112948@163.com
 #   - positions[].screening：硬性条件（不过即淘汰）+ 加权项（0-100 归一化打分）
 #   - threshold：加权得分及格线，低于此线视为未通过
+#
+#   ★ 关键词类条件有两种算子，按「这份清单到底在说什么」来选，选错会直接筛错人：
+#     · any_of      清单是【等价选项】——符合任一条就算完全符合，得分 100%。
+#                   例：专业 [人工智能, 计算机, 数学…]：一个人只可能是一个专业，
+#                   写「人工智能」就该拿满这一项的权重，不该只拿 1/6。
+#                   （2026-11-14 之前用的是 contains_any，把「或」当成「且」算比例，
+#                    一个 AI 硕士因为专业名不在第一位被扣了 16.67 分而淘汰。）
+#     · contains_any 清单是【覆盖度】——命中越多越强，按命中比例给分。
+#                   例：技术栈 10 个关键词，会 8 个比会 2 个更合适，按比例算才合理。
+#     · all_of      清单是【硬性组合】——少一条就不算通过，同时按比例给分。
 #   - keywords：简历未写明应聘岗位时，用关键词把简历归位到该职位
 # =============================================================================
 company:
@@ -60,7 +70,7 @@ departments:
               value: 3
               label: 3 年以上后端开发经验
             - field: major
-              operator: contains_any
+              operator: any_of
               value: [计算机, 软件, 电子信息, 人工智能, 数学, 自动化]
               label: 专业对口（计算机/软件/电子信息等）
           weighted:
@@ -104,7 +114,7 @@ departments:
               value: 硕士
               label: 硕士及以上学历
             - field: school
-              operator: contains_any
+              operator: any_of
               value: [清华大学, 北京大学, 浙江大学, 上海交通大学, 北京邮电大学, 华中科技大学, 电子科技大学, 西安电子科技大学, 中国科学院大学]
               label: 毕业院校须为重点院校
             - field: years_experience
@@ -123,7 +133,7 @@ departments:
               value: [论文, 竞赛, Kaggle, 顶会, 上线, 落地, 召回]
               label: 项目与研究成果
             - field: major
-              operator: contains_any
+              operator: any_of
               weight: 20
               value: [人工智能, 计算机, 数学, 统计, 自动化, 模式识别]
               label: 专业相关性
@@ -163,7 +173,7 @@ departments:
               value: [接口, 后端, 服务, 大模型, 上线, 重构, 性能优化, 自动化测试]
               label: 项目经验相关度
             - field: major
-              operator: contains_any
+              operator: any_of
               weight: 15
               value: [计算机, 软件, 电子信息, 人工智能, 数学, 自动化]
               label: 专业相关性
@@ -177,7 +187,10 @@ departments:
     supervisor:
       name: 李娜
       title: 李总
-      feishu_open_id: ou_048ff51b33c1a4e36a7ef00190c40556
+      # 留空 = 等她进群说一句「绑定产品部」自己认领。
+      # 不填的原因：open_id 是「应用内用户标识」，HR 拿不到也抄不对；
+      # 三位主管以前共用同一个号，supervisors 表被挤成一行，回执把李总叫成「王总」。
+      feishu_open_id: ""
       email: lina@xingye-test.com
     positions:
       - code: product_manager
@@ -212,7 +225,7 @@ departments:
               value: [0 到 1, 0到1, B 端, B端, G 端, G端, 增长, 商业化, 中台]
               label: 项目经历相关度
             - field: major
-              operator: contains_any
+              operator: any_of
               weight: 15
               value: [市场, 管理, 经济, 计算机, 新闻, 心理, 信息]
               label: 专业相关性
@@ -226,7 +239,8 @@ departments:
     supervisor:
       name: 王强
       title: 王总
-      feishu_open_id: ou_048ff51b33c1a4e36a7ef00190c40556
+      # 留空 = 等他进群说一句「绑定市场部」自己认领（原因同产品部）
+      feishu_open_id: ""
       email: wangqiang@xingye-test.com
     positions:
       - code: marketing_specialist
@@ -261,7 +275,7 @@ departments:
               value: [涨粉, 转化, GMV, 曝光, ROI, 复购, 拉新]
               label: 成果量化程度
             - field: major
-              operator: contains_any
+              operator: any_of
               weight: 20
               value: [市场, 新闻, 传播, 中文, 广告, 管理]
               label: 专业相关性

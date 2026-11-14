@@ -6,14 +6,14 @@ services:
     environment:
       POSTGRES_USER: hr
       POSTGRES_PASSWORD: hr
-      POSTGRES_DB: hr_robot
+      POSTGRES_DB: hr_ai_robot
       TZ: Asia/Shanghai
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hr -d hr_robot"]
+      test: ["CMD-SHELL", "pg_isready -U hr -d hr_ai_robot"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -22,7 +22,7 @@ services:
     build: .
     environment:
       ENVIRONMENT: prod
-      DATABASE_URL: postgresql+asyncpg://hr:hr@postgres:5432/hr_robot
+      DATABASE_URL: postgresql+asyncpg://hr:hr@postgres:5432/hr_ai_robot
       TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
       # 内部接口令牌：容器内默认必须配（未配则 /health 会显示 auth=disabled）
       API_TOKEN: ${API_TOKEN:-}

@@ -130,3 +130,28 @@ def test_next_month_day_does_not_steal_other_expressions() -> None:
     )
     next_week = parse_chinese_datetime("下周三下午2点", now=NOW, tz="Asia/Shanghai")
     assert next_week is not None and next_week.date() == datetime(2026, 11, 11).date()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 只有「日」没有「月」：2026-11-14 全流程演练里主管就是这么说的，
+        # 修之前整句只剩「上午 10 点」被当成今天，已过就顺到明天 → 26 号丢了。
+        ("26 号上午 10 点", datetime(2026, 11, 26, 10, 0)),
+        ("同意，就按他说的 26 号上午 10 点", datetime(2026, 11, 26, 10, 0)),
+        ("26号 10:00", datetime(2026, 11, 26, 10, 0)),
+        # 本月已经过了这一天 → 次月
+        ("1 号下午 2 点", datetime(2026, 12, 1, 14, 0)),
+        # 11 月没有 31 号 → 次月 31 号
+        ("31 号上午 10 点", datetime(2026, 12, 31, 10, 0)),
+    ],
+)
+def test_day_only_expression(text: str, expected: datetime) -> None:
+    assert parse_chinese_datetime(text, now=NOW, tz="Asia/Shanghai").replace(tzinfo=None) == expected
+
+
+def test_day_only_does_not_eat_room_number() -> None:
+    """「12 号会议室」里的 12 号是房间号，不能被当成日期。"""
+    parsed = parse_chinese_datetime("在 12 号会议室下午 3 点面", now=NOW, tz="Asia/Shanghai")
+    assert parsed is not None
+    assert parsed.date() != datetime(2026, 11, 12).date()

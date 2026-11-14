@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Sequence
 
 from sqlalchemy import select
@@ -23,7 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import Settings
 from client.llm import LLMClient
 from core.logging import get_logger, log_extra
-from core.timeparse import format_interview_time, now_local, parse_chinese_datetime, to_utc_naive
+from core.timeparse import (
+    format_interview_time,
+    now_local,
+    now_utc_naive,
+    parse_chinese_datetime,
+    to_utc_naive,
+)
 from model.candidate import Candidate, CandidateStatus
 from model.event import Actor
 from model.message import Channel, Direction, Message
@@ -32,7 +38,7 @@ from model.supervisor import Supervisor, supervisor_from_position
 from repository.candidate import CandidateRepository
 from repository.event import EventRepository
 from repository.message import MessageRepository
-from repository.position import PositionRepository
+from repository.position import PositionRepository, SupervisorRepository
 from schema.agent import AgentIntent, AgentPlan
 from schema.config import CompanyInfo, MailboxConfig
 from schema.extraction import InterviewScheduleSchema, SourceQuote
@@ -45,11 +51,88 @@ logger = get_logger(__name__)
 
 _SCHEDULABLE_STATUSES = (
     CandidateStatus.DISPATCHED,
+    # 待复核的人主管可以直接点名安排面试——这正是「人工复核」的出口，
+    # 不然系统判他存疑、主管想见却约不了，等于换个名字继续淘汰他。
+    CandidateStatus.NEEDS_REVIEW,
     CandidateStatus.SUPERVISOR_FEEDBACK,
     CandidateStatus.RESCHEDULE_PENDING,
     CandidateStatus.INTERVIEW_NOTIFIED,
 )
+#: 陌生人发言的「解释一次」冷却窗口（分钟）：够他看到，又不会刷屏。
+_UNKNOWN_SENDER_COOLDOWN_MINUTES = 10
+
+#: 「绑定/认领」意图。故意写宽一点：上线时 HR 只跟主管说了一句「你在群里回一句绑定，
+#: 带部门名」，人不会按模板说话——「认领一下技术部」「我是产品部主管」都得认。
+_BIND_HINT_RE = re.compile(r"(绑定|认领|我是.*?(主管|负责人|leader))", re.IGNORECASE)
+#: 「解绑」的几种说法。和绑定分开匹配：解绑是 HR 的权限，绑定是本人的动作。
+_UNBIND_HINT_RE = re.compile(r"(解绑|解除绑定)", re.IGNORECASE)
+
 _APPROVAL_WORDS = ("同意", "可以", "没问题", "行", "好的", "都行", "就这么定", "按这个时间")
+
+#: 明显不是人名的词。主管一句话里同时有名单、时间、地点，模型偶尔把地点
+#: 里的词也塞进 ``candidate_names``，回执就变成「会议室：我这边没有这个人」。
+#: 实测（2026-11-14 全流程演练）：「…地点中关村星野大厦 12 层 1203 会议室」
+#: 抽出的人名里多了一个「会议室」。
+_NOT_A_PERSON_WORDS = (
+    "会议室",
+    "办公室",
+    "大厦",
+    "公司",
+    "现场",
+    "线上",
+    "视频",
+    "电话",
+    "地点",
+    "地址",
+    "时间",
+    "上午",
+    "下午",
+    "晚上",
+    "今天",
+    "明天",
+    "后天",
+    "面试",
+    "简历",
+    "楼层",
+    # 句子里的连接成分：「…其它不变」「以上」「全部」被并列人名规则带出来时，
+    # 回执会出现「其它不变：我这边没有这个人」。真实姓名不会含这些词。
+    "其它",
+    "其他",
+    "不变",
+    "以上",
+    "以下",
+    "全部",
+    "这个",
+    "那个",
+    "顺便",
+)
+
+
+def _match_department(text: str, departments: list[str]) -> str | None:
+    """从一句话里认出「哪个部门」。认不出返回 None。
+
+    只做「子串命中 + 最长优先」：部门名是 HR 自己起的（技术部/产品部/市场部），
+    不需要分词。去掉「部/部门」再比一次，这样「绑定技术」也能认。
+    最长优先是为了「技术部」不被「技术」这种更短的别名抢先。
+    """
+    compact = "".join(str(text or "").split()).lower()
+    best: str | None = None
+    for name in departments:
+        variants = {name.lower(), name.replace("部门", "").replace("部", "").lower()}
+        for variant in variants:
+            if variant and variant in compact:
+                if best is None or len(name) > len(best):
+                    best = name
+                break
+    return best
+
+
+def _looks_like_place(token: str) -> bool:
+    """判断一个「人名」其实是地点/时间词（不是人）。"""
+    text = (token or "").strip()
+    if not text or len(text) > 8:
+        return False
+    return any(word in text for word in _NOT_A_PERSON_WORDS)
 
 
 def _years_label(candidate: Candidate) -> str:
@@ -129,6 +212,13 @@ class FeedbackService:
 
     # ------------------------------------------------------------------ 入口
     async def handle(self, inbound: InboundMessage) -> FeedbackOutcome:
+        # 「解绑xx」必须排在绑定之前：中文里「解除绑定」也含「绑定」两个字，
+        # 先走绑定分支会被当成认领，回一句「你已经绑定了」。
+        unbound = await self._try_unbind_supervisor(inbound)
+        if unbound is not None:
+            await self.session.commit()
+            return unbound
+
         supervisor = await self._resolve_supervisor(inbound)
         # HR 本人不一定登记在 supervisors 表里（表里通常只有部门主管）：
         # 只要 FEISHU_OPEN_ID 对得上 HR 配置，就借用任一有职位的主管身份，
@@ -136,16 +226,46 @@ class FeedbackService:
         if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
             supervisor = await self._any_supervisor()
         if supervisor is None:
+            # 第一步：是不是在认领身份（「绑定技术部」）。
+            # 这是「上线后 HR 不用碰 open_id」的唯一入口，必须排在兜底回话之前，
+            # 否则一句「绑定产品部」会被当成闲聊回一句「没认出您」，永远绑不上。
+            bound = await self._try_bind_supervisor(inbound)
+            if bound is not None:
+                await self.session.commit()
+                return bound
+            reply_text = await self._reply_unknown_sender(inbound)
             await self.events.record(
                 "feedback.supervisor_unknown",
                 actor=Actor.SYSTEM,
                 object_type="message",
                 object_id=None,
                 detail={"sender": inbound.sender_id, "channel": inbound.channel, "text": inbound.text[:200]},
-                note="收到无法识别为主管的消息，已忽略",
+                note=(
+                    "收到无法识别为主管的消息：已回一句说明原因"
+                    if reply_text
+                    else "收到无法识别为主管的消息，冷却期内不重复回话"
+                ),
             )
             await self.session.commit()
-            return FeedbackOutcome(handled=False, action="supervisor_unknown", reply_text="发送者不是已登记的主管")
+            return FeedbackOutcome(
+                handled=False,
+                action="supervisor_unknown",
+                # 冷却期内什么都没发出去，reply_text 就必须是空：
+                # 调用方（webhook / tick 脚本）看到非空会打印「已回话」，
+                # 实际群里一个字都没有——这种「假回话」比不回更误导人。
+                reply_text=reply_text,
+                detail={
+                    "replied": bool(reply_text),
+                    "reason": "" if reply_text else "同一个人 10 分钟内已解释过，本次不重复回话",
+                },
+            )
+
+        # 已经认出来的主管又说「绑定市场部」：拦住并解释，别让它掉进普通排期解析里
+        # 变成一句「没看懂您的安排」——那会让人以为绑定失败，反复重试。
+        rebind = await self._try_bind_supervisor(inbound, current=supervisor)
+        if rebind is not None:
+            await self.session.commit()
+            return rebind
 
         positions = await self._positions_of(supervisor)
         if not positions:
@@ -374,7 +494,7 @@ class FeedbackService:
 
     def _approval_open_id(self, supervisor: Supervisor) -> str:
         """确认请示发给谁：配了 HR 本人 open_id 就发他，否则发触发安排的岗位主管。"""
-        return (self.settings.hr_feishu_open_id or "").strip() or supervisor.feishu_open_id
+        return (self.settings.hr_feishu_open_id or "").strip() or supervisor.effective_open_id
 
     async def _reply_to_source(
         self, inbound: InboundMessage, supervisor: Supervisor, text: str, *, kind: str
@@ -407,6 +527,9 @@ class FeedbackService:
             if c.status
             in (
                 CandidateStatus.DISPATCHED,
+                # 「待复核」也要能排：主管看过原件说「这个人可以见」，就是复核结论。
+                # 不放进来等于系统替他做了决定，还让他觉得机器人不听话。
+                CandidateStatus.NEEDS_REVIEW,
                 CandidateStatus.SUPERVISOR_FEEDBACK,
                 CandidateStatus.INTERVIEW_NOTIFIED,
                 CandidateStatus.RESCHEDULE_PENDING,
@@ -447,6 +570,10 @@ class FeedbackService:
             for extra in self._unknown_names_beside(inbound.text, requested):
                 if extra not in requested:
                     requested.append(extra)
+        # 地点/时间词不是人：模型把「1203 会议室」里的词当人名抽出来时，
+        # 回执会让主管看到「会议室：我这边没有这个人」——把地点当成待确认人员，
+        # 既噪音又不专业。真实姓名不会包含这些词，直接剔掉。
+        requested = [name for name in requested if not _looks_like_place(name)]
         missing = [name for name in requested if name not in set(roster_names)]
         missing_pairs = await self._unschedulable_pairs(missing, positions) if missing else []
         missing_note = self._format_unschedulable(missing_pairs)
@@ -456,7 +583,7 @@ class FeedbackService:
             if missing_note:
                 text = f"{missing_note}\n\n{text}"
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id,
+                supervisor.effective_open_id,
                 text,
                 position_id=primary_position.id if primary_position else None,
                 kind="feedback_unparsed",
@@ -486,7 +613,7 @@ class FeedbackService:
                 "还差一个面试时间，请回复具体时间，例如「下周三下午 14:00」，我马上发面试通知邮件。"
             )
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="feedback_missing_time"
+                supervisor.effective_open_id, text, kind="feedback_missing_time"
             )
             await self.events.record(
                 "feedback.missing_time",
@@ -512,12 +639,14 @@ class FeedbackService:
 
         sent_total = 0
         pending_total = 0
+        unchanged_names: list[str] = []
         summary_items: list[dict[str, object]] = []
         failed_items: list[dict[str, str]] = []
         for position_id, group in grouped.items():
             position = await self.session.get(Position, position_id)
             if position is None:
                 continue
+            deliver: list[Candidate] = []
             for candidate in group:
                 from_state = candidate.status
                 # 已通知过的候选人再次被排期 = 改期，事件里留痕以便回溯
@@ -525,6 +654,24 @@ class FeedbackService:
                     CandidateStatus.INTERVIEW_NOTIFIED,
                     CandidateStatus.RESCHEDULE_PENDING,
                 )
+                # 时间没变的重排 = 主管在重复确认，不是改期：不发第二封一样的通知。
+                # 2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收了 3 封。
+                if is_reschedule and candidate.interview_time == interview_time:
+                    unchanged_names.append(candidate.name or "未命名")
+                    await self.events.record(
+                        "feedback.schedule_unchanged",
+                        actor=Actor.SUPERVISOR,
+                        object_type="candidate",
+                        object_id=candidate.id,
+                        from_state=from_state,
+                        to_state=from_state,
+                        detail={
+                            "interview_time": interview_time.isoformat(),
+                            "message_id": message_row.id,
+                        },
+                        note="时间与已发通知一致，未重复发送",
+                    )
+                    continue
                 candidate.status = CandidateStatus.SUPERVISOR_FEEDBACK
                 await self.session.flush()
                 await self.events.record(
@@ -543,11 +690,14 @@ class FeedbackService:
                     },
                     note="主管改期" if is_reschedule else "主管确认面试名单与时间",
                 )
+                deliver.append(candidate)
 
+            if not deliver:
+                continue
             results = await self.notification.send_interview_notices(
-                group, position, interview_time=interview_time, location=location
+                deliver, position, interview_time=interview_time, location=location
             )
-            for candidate, result in zip(group, results):
+            for candidate, result in zip(deliver, results):
                 if result.pending:
                     pending_total += 1
                 elif result.ok:
@@ -591,12 +741,31 @@ class FeedbackService:
         # 一条消息说清所有人 + 各自时间 + 地点，不按岗位拆成多条。
         if summary_items or failed_items:
             await self.notification.send_schedule_summary(
-                supervisor.feishu_open_id,
-                supervisor_title=supervisor.title or supervisor.name,
+                supervisor.effective_open_id,
+                # 称呼按「这些岗位的直属主管」取，而不是按 open_id 查回来的那条记录：
+                # 多个部门共用一个 open_id 时，supervisors 表里只剩最后写入的那一位
+                # （王强），技术部的回执就会管张伟叫「王总」。岗位行里存着各自的主管称呼。
+                supervisor_title=(
+                    getattr(primary_position, "supervisor_title", "")
+                    or supervisor.title
+                    or supervisor.name
+                ),
                 items=summary_items,
                 location=location,
-                draft_mode=not self.settings.mail_live,
+                draft_mode=pending_total > 0,
+                pending_count=pending_total,
                 failed=failed_items,
+            )
+        elif unchanged_names:
+            # 全是「时间没变」的人：必须回一句，否则主管说完一片安静，
+            # 他会以为指令没被识别，然后换个说法再说一遍——问题从这里开始放大。
+            await self.notification.notify_supervisor(
+                supervisor.effective_open_id,
+                f"{'、'.join(unchanged_names)} 的面试时间没变（"
+                f"{format_interview_time(interview_time, self.settings.timezone)}），"
+                "已经发过通知了，这次没有再发一遍。\n要改时间直接说新时间即可。",
+                position_id=primary_position.id if primary_position else None,
+                kind="schedule_unchanged",
             )
 
         # 排不了的人已并进上面那条回执的 failed 段，不再单独补发第二条，
@@ -613,11 +782,13 @@ class FeedbackService:
                 "location": location,
                 "notices_sent": sent_total,
                 "notices_pending_confirm": pending_total,
+                "notices_unchanged": unchanged_names,
                 "source": inbound.channel,
             },
             note=(
                 f"已按主管安排生成 {sent_total + pending_total} 份面试通知，"
                 f"其中 {sent_total} 份已发送、{pending_total} 份待 HR 确认后发送"
+                + (f"；{len(unchanged_names)} 人时间未变、未重复发送" if unchanged_names else "")
             ),
         )
         return FeedbackOutcome(
@@ -629,6 +800,7 @@ class FeedbackService:
                 "location": location,
                 "notices_sent": sent_total,
                 "notices_pending_confirm": pending_total,
+                "notices_unchanged": unchanged_names,
                 "unschedulable": missing,
             },
         )
@@ -639,7 +811,14 @@ class FeedbackService:
         if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
             supervisor = await self._any_supervisor()
         if supervisor is None:
-            return FeedbackOutcome(handled=False, action="supervisor_unknown", reply_text="发送者不是已登记的主管")
+            # 发图的人同样需要一句解释（他可能是在发 JD），走同一个冷却逻辑
+            reply_text = await self._reply_unknown_sender(inbound)
+            return FeedbackOutcome(
+                handled=False,
+                action="supervisor_unknown",
+                reply_text=reply_text,
+                detail={"replied": bool(reply_text)},
+            )
         await self._record_inbound(inbound, supervisor)
         outcome = await self._handle_job_posting(inbound, supervisor, image=image)
         await self.session.commit()
@@ -671,7 +850,7 @@ class FeedbackService:
         except JobIntakeError as exc:
             text = str(exc)
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="job_intake_failed"
+                supervisor.effective_open_id, text, kind="job_intake_failed"
             )
             return FeedbackOutcome(handled=False, action="job_intake_failed", reply_text=text)
 
@@ -682,7 +861,7 @@ class FeedbackService:
         # 模型偶发失败时结果是规则拼的，确认文案要如实说明（intake.last_source）
         text = describe_pending(position, exists=exists, source=intake.last_source)
         await self.notification.notify_supervisor(
-            supervisor.feishu_open_id, text, kind="job_intake_confirm"
+            supervisor.effective_open_id, text, kind="job_intake_confirm"
         )
         await self.events.record(
             "position.intake_staged",
@@ -757,7 +936,7 @@ class FeedbackService:
         if position is None:
             text = "那份待确认的岗位草稿我找不到了（可能已经处理过）。把要求再发我一遍，我重新确认一次。"
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="job_intake_missing"
+                supervisor.effective_open_id, text, kind="job_intake_missing"
             )
             return FeedbackOutcome(handled=False, action="job_intake_missing", reply_text=text)
 
@@ -765,7 +944,7 @@ class FeedbackService:
             intake.discard(code)
             text = f"已作废「{position.title}」，现有在招岗位一个都没动。"
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="job_intake_discarded"
+                supervisor.effective_open_id, text, kind="job_intake_discarded"
             )
             await self.events.record(
                 "position.intake_discarded",
@@ -784,7 +963,7 @@ class FeedbackService:
         await self.positions.sync_from_config(self.settings.load_company_config())
         text = describe(position)
         await self.notification.notify_supervisor(
-            supervisor.feishu_open_id, text, kind="job_intake"
+            supervisor.effective_open_id, text, kind="job_intake"
         )
         await self.events.record(
             "position.intaken",
@@ -826,7 +1005,7 @@ class FeedbackService:
 
         if not rows:
             text = "现在没有待筛的简历，最近一批已经发给你了。"
-            await self.notification.notify_supervisor(supervisor.feishu_open_id, text, kind="screen_empty")
+            await self.notification.notify_supervisor(supervisor.effective_open_id, text, kind="screen_empty")
             return FeedbackOutcome(handled=True, action="screen_empty", reply_text=text)
 
         base = self.settings.public_base_url.rstrip("/")
@@ -854,7 +1033,7 @@ class FeedbackService:
                     note=f"按主管要求挑出前 {limit} 份",
                 )
         await self.notification.notify_supervisor(
-            supervisor.feishu_open_id, text, kind="screen_top"
+            supervisor.effective_open_id, text, kind="screen_top"
         )
         return FeedbackOutcome(
             handled=True,
@@ -896,7 +1075,7 @@ class FeedbackService:
                 "直接回「淘汰张三」就行。"
             )
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="reject_need_name"
+                supervisor.effective_open_id, text, kind="reject_need_name"
             )
             await self.events.record(
                 "feedback.reject_unparsed",
@@ -932,7 +1111,7 @@ class FeedbackService:
             "按项目口径，系统不会给候选人发任何淘汰通知。"
         )
         await self.notification.notify_supervisor(
-            supervisor.feishu_open_id, reply, kind="reject_applied"
+            supervisor.effective_open_id, reply, kind="reject_applied"
         )
         await self.events.record(
             "feedback.reject_applied",
@@ -1009,12 +1188,13 @@ class FeedbackService:
                 "请直接回复新的时间（例如「改到周四下午 3 点」）或回复「同意」按候选人提议的时间安排。"
             )
             await self.notification.notify_supervisor(
-                supervisor.feishu_open_id, text, kind="reschedule_need_decision"
+                supervisor.effective_open_id, text, kind="reschedule_need_decision"
             )
             return FeedbackOutcome(handled=False, action="reschedule_need_decision", reply_text=text)
 
         confirmed = 0
         applied: list[datetime] = []
+        receipt_title = supervisor.title or supervisor.name
         for candidate in targets:
             new_time = to_utc_naive(proposed) if proposed else await self._proposed_time(candidate)
             if new_time is None:
@@ -1023,6 +1203,8 @@ class FeedbackService:
             position = await self.session.get(Position, candidate.position_id)
             if position is None:
                 continue
+            # 称呼跟着岗位走：共用 open_id 时 supervisors 表里只剩一位，会叫错人
+            receipt_title = getattr(position, "supervisor_title", "") or receipt_title
             old_time = candidate.interview_time
             result = await self.notification.send_reschedule_confirmation(
                 candidate,
@@ -1049,9 +1231,9 @@ class FeedbackService:
             )
 
         await self.notification.notify_supervisor(
-            supervisor.feishu_open_id,
+            supervisor.effective_open_id,
             (
-                f"{supervisor.title or supervisor.name}，已按您的时间调整并通知候选人："
+                f"{receipt_title}，已按您的时间调整并通知候选人："
                 f"{'、'.join(c.name for c in targets)}"
                 f"（{format_interview_time(applied[0] if applied else None, self.settings.timezone)}）。"
             ),
@@ -1145,6 +1327,16 @@ class FeedbackService:
     #: 剥掉已知人名后，残留词只要含这些字就判定不是姓名（多为动词/介词）
     _NON_NAME_CHARS = frozenset("请于在把给让和跟到来去的了就还再又都也才被将对于与及或但是")
 
+    #: 四字姓名基本只出现在复姓里（欧阳/司马/上官…）。用来挡「其它不变」这种
+    #: 四字短语被当成姓名：宁可罕见地漏掉一个四字姓名，也不要每天给主管
+    #: 回一句「其它不变：我这边没有这个人」。
+    _COMPOUND_SURNAMES = (
+        "欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉迟", "公孙", "慕容",
+        "司徒", "令狐", "宇文", "长孙", "轩辕", "夏侯", "闻人", "赫连", "澹台",
+        "公冶", "濮阳", "淳于", "单于", "太叔", "申屠", "仲孙", "钟离", "拓跋",
+        "百里", "呼延", "东郭", "南门", "西门", "南宫", "第五", "梁丘", "左丘",
+    )
+
     @classmethod
     def _unknown_names_beside(cls, text: str, known_hits: Sequence[str]) -> list[str]:
         """找出与已识别人名并列、但库里没有的姓名片段。
@@ -1160,8 +1352,10 @@ class FeedbackService:
         groups: list[list[str]] = []
         for inner in re.findall(r"[【\[（(]([^】\]）)]+)[】\]）)]", text):
             groups.append(re.split(r"[，,、/和及与\s]+", inner))
-        # 2) 整句按分隔符切，剥掉已识别人名后看剩什么
-        groups.append(re.split(r"[，,、/和及与\s]+", text))
+        # 2) 整句按并列分隔符切；**不按空格切**。
+        # 按空格切会把「26 号上午 10 点」切成「26 / 号上午 / 10 / 点」，
+        # 其中「号上午」正好是 3 个汉字，被当成了一位候选人（2026-11-14 实测）。
+        groups.append(re.split(r"[，,、/和及与]+", text))
 
         extras: list[str] = []
         for segments in groups:
@@ -1174,11 +1368,18 @@ class FeedbackService:
             for seg in cleaned:
                 if not seg:
                     continue
+                # 和已知人名同处一段的剩余字，多半是动词或修饰语：
+                # 「林浩然最终定」剥掉姓名后剩「最终定」，不是第二个并列的人。
+                # 真正的并列名单会被上面的分隔符切开，各自成段。
+                if any(name in seg for name in known_hits):
+                    continue
                 rest = seg
                 for name in known_hits:
                     rest = rest.replace(name, "")
                 rest = rest.strip(" 　.。:：;；!！?？")
                 if not (2 <= len(rest) <= 4) or not re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", rest):
+                    continue
+                if len(rest) == 4 and not rest.startswith(cls._COMPOUND_SURNAMES):
                     continue
                 if rest in cls._NOT_A_NAME or rest in extras:
                     continue
@@ -1242,6 +1443,337 @@ class FeedbackService:
         """（兼容入口）返回拼好的说明段落。新代码请用 ``_unschedulable_pairs``。"""
         return self._format_unschedulable(await self._unschedulable_pairs(names, positions))
 
+    async def _try_bind_supervisor(
+        self, inbound: InboundMessage, *, current: Supervisor | None = None
+    ) -> FeedbackOutcome | None:
+        """陌生人说「绑定技术部」时，把他的飞书号认领到该部门。
+
+        为什么走这条路而不是让 HR 填 open_id：
+        ``sender.sender_id.open_id`` 由飞书服务端签发、客户端伪造不了，还能自动适配
+        任何一个租户/应用；而人工抄一列 ``ou_xxx`` 既容易抄错，也容易抄成另一个应用的视角。
+
+        安全边界（都是实测踩过的）：
+        - 一个 open_id 只能绑一个部门（否则同一个人说话，两个部门都以为在跟自己说）；
+        - 一个部门只能被绑一次（后到的人不能把先到的人顶掉，否则是静默夺权）；
+        - 绑定成功要通知 HR 一句（群里谁都能发这句话，得有人看得见）。
+        """
+        if inbound.channel != Channel.FEISHU:
+            return None
+        text = (inbound.text or "").strip()
+        if not text or not _BIND_HINT_RE.search(text):
+            return None
+
+        departments = await self._bindable_departments()
+        if not departments:
+            return None
+
+        target = _match_department(text, departments)
+        if target is None and current is not None:
+            # 已登记的主管说了「绑定」但没说部门：不用回话，交回正常流程
+            return None
+        if target is None:
+            # 提示里只列「还能绑的」：把已经有人认领的部门列出来，会让人以为还能抢。
+            free = await self._unbound_departments()
+            if free:
+                listing = "、".join(f"「绑定{name}」" for name in free[:6])
+                notice = (
+                    f"我需要知道是哪个部门。现在可以绑定的是：{listing}。\n"
+                    f"例如直接回一句「绑定{free[0]}」。"
+                )
+            else:
+                notice = (
+                    "各部门都已经有人认领了，不用再绑。\n"
+                    "如果你确实要接管某个部门，让 HR 在飞书里跟我说一句「解绑部门名」。"
+                )
+            await self.notification.notify_supervisor(
+                inbound.sender_id,
+                notice,
+                thread_key=f"unknown-sender:{inbound.sender_id}",
+                kind="bind_help",
+            )
+            # reply_text 与真正发出去的文案保持一致，避免调用方看到「已提示…」这种
+            # 与实际回话无关的摘要，排查时对不上用户看到的那句。
+            return FeedbackOutcome(handled=True, action="bind_help", reply_text=notice)
+
+        if current is not None:
+            if current.department == target:
+                notice = f"你已经是「{current.department}」的主管了，不用再绑一次。"
+                await self.notification.notify_supervisor(
+                    current.effective_open_id or inbound.sender_id,
+                    notice,
+                    thread_key=f"bind:{inbound.sender_id}",
+                    kind="bind_repeat",
+                )
+                return FeedbackOutcome(handled=True, action="bind_repeat", reply_text=notice)
+            # 一个飞书号只能管一个部门：否则同一个人说「通知张三」，两个部门都以为在跟自己说。
+            notice = (
+                f"你的飞书账号已经绑定到「{current.department}」了，一个号只能管一个部门。\n"
+                "要换部门请先让 HR 跟我说一句「解绑" + current.department + "」。"
+            )
+            await self.notification.notify_supervisor(
+                current.effective_open_id or inbound.sender_id,
+                notice,
+                thread_key=f"bind:{inbound.sender_id}",
+                kind="bind_conflict",
+            )
+            return FeedbackOutcome(handled=True, action="bind_conflict", reply_text=notice)
+
+        repository = SupervisorRepository(self.session)
+        supervisor = await repository.get_by_code(target)
+        if supervisor is None:
+            return None
+
+        open_id = inbound.sender_id
+        if supervisor.bound_open_id == open_id:
+            notice = f"你已经是「{supervisor.department}」的主管了，不用再绑一次。"
+            await self.notification.notify_supervisor(
+                open_id,
+                notice,
+                thread_key=f"bind:{open_id}",
+                kind="bind_repeat",
+            )
+            return FeedbackOutcome(handled=True, action="bind_repeat", reply_text=notice)
+        if supervisor.bound_open_id:
+            notice = (
+                f"「{supervisor.department}」已经由 {supervisor.name} 绑定了"
+                f"（{supervisor.title or '主管'}）。\n"
+                "如果确实要换人，请 HR 在飞书里跟我说一句「解绑" + supervisor.department + "」。"
+            )
+            await self.notification.notify_supervisor(
+                open_id,
+                notice,
+                thread_key=f"bind:{open_id}",
+                kind="bind_taken",
+            )
+            return FeedbackOutcome(handled=True, action="bind_taken", reply_text=notice)
+
+        other = await self.session.execute(
+            select(Supervisor).where(
+                Supervisor.bound_open_id == open_id, Supervisor.id != supervisor.id
+            )
+        )
+        claimed = other.scalars().first()
+        if claimed is not None:
+            notice = (
+                f"你的飞书账号已经绑定到「{claimed.department}」了，一个号只能管一个部门。\n"
+                "要换部门请先联系 HR 解绑。"
+            )
+            await self.notification.notify_supervisor(
+                open_id,
+                notice,
+                thread_key=f"bind:{open_id}",
+                kind="bind_conflict",
+            )
+            return FeedbackOutcome(handled=True, action="bind_conflict", reply_text=notice)
+
+        from_state = supervisor.code
+        supervisor.bound_open_id = open_id
+        if inbound.thread_id:
+            supervisor.chat_id = inbound.thread_id
+        await self.session.flush()
+
+        # 职位行上的 supervisor_open_id 是冗余字段（历史代码靠它找主管），
+        # 绑定后立刻对齐，避免「绑定成功但派发还发到旧号」这种半截状态。
+        positions = await self._positions_of(supervisor)
+        for position in positions:
+            position.supervisor_open_id = open_id
+        await self.session.flush()
+
+        await self.events.record(
+            "supervisor.bound",
+            actor=Actor.SUPERVISOR,
+            object_type="supervisor",
+            object_id=supervisor.id,
+            detail={
+                "code": from_state,
+                "department": supervisor.department,
+                "open_id": open_id,
+                "chat_id": inbound.thread_id,
+                "positions": [p.code for p in positions],
+                "source": "feishu_group_claim",
+            },
+            note="主管在群里自助绑定飞书账号",
+        )
+
+        reply = (
+            f"已绑定：{supervisor.department}主管（{supervisor.title or supervisor.name}）。\n"
+            f"名下在招职位 {len(positions)} 个"
+            + (f"：{'、'.join(p.title for p in positions)}" if positions else "")
+            + "。之后直接跟我说「通知某某，某天某点面试」就行。"
+        )
+        await self.notification.notify_supervisor(
+            open_id, reply, thread_key=f"bind:{open_id}", kind="bind_ok"
+        )
+        # 群里谁都能发这句话，绑错了 HR 得知道：抄送一句给 HR（配了才发）。
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if hr_open_id and hr_open_id != open_id:
+            await self.notification.notify_supervisor(
+                hr_open_id,
+                f"「{supervisor.department}」的主管已绑定飞书账号（{supervisor.name}，…{open_id[-6:]}）。\n"
+                f"如果这不是你们安排的人，回「解绑{supervisor.department}」即可。",
+                kind="bind_notice_hr",
+            )
+        logger.info(
+            "supervisor.bound",
+            extra=log_extra(code=from_state, open_id=open_id[-8:], positions=len(positions)),
+        )
+        return FeedbackOutcome(
+            handled=True,
+            action="supervisor_bound",
+            detail={"department": supervisor.department, "positions": len(positions)},
+            reply_text=reply,
+        )
+
+    async def _try_unbind_supervisor(self, inbound: InboundMessage) -> FeedbackOutcome | None:
+        """HR 说「解绑市场部」时，把该部门已认领的飞书号清掉。
+
+        为什么必须有这条：绑定失败的三条回话里都写着「让 HR 跟我说一句『解绑xx』」，
+        之前只有这句话、没有对应实现——用户照着做，机器人回「没看懂您的安排」。
+        这种「指引指向一个不存在的功能」比不给指引更糟。
+
+        权限：只认 ``HR_FEISHU_OPEN_ID`` 本人。绑错部门等于把简历发给了错误的人，
+        解绑必须是 HR 的动作，不能谁在群里说一句就把别人的号摘掉。
+        """
+        if inbound.channel != Channel.FEISHU:
+            return None
+        text = (inbound.text or "").strip()
+        if not text or not _UNBIND_HINT_RE.search(text):
+            return None
+
+        departments = await self._bindable_departments()
+        if not departments:
+            return None
+        target = _match_department(text, departments)
+        if target is None:
+            listing = "、".join(f"「解绑{name}」" for name in departments[:6])
+            notice = f"要解绑哪个部门？可以这样说：{listing}。"
+            await self.notification.notify_supervisor(
+                inbound.sender_id,
+                notice,
+                thread_key=f"unbind:{inbound.sender_id}",
+                kind="unbind_help",
+            )
+            return FeedbackOutcome(handled=True, action="unbind_help", reply_text=notice)
+
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not hr_open_id or inbound.sender_id != hr_open_id:
+            notice = (
+                f"解绑只能由 HR 操作。现在说的是「{target}」，"
+                "请 HR 本人在群里回一句同样的命令。"
+            )
+            await self.notification.notify_supervisor(
+                inbound.sender_id,
+                notice,
+                thread_key=f"unbind:{inbound.sender_id}",
+                kind="unbind_denied",
+            )
+            await self.events.record(
+                "supervisor.unbind_denied",
+                actor=Actor.SUPERVISOR,
+                object_type="supervisor",
+                object_id=None,
+                detail={"department": target, "sender": inbound.sender_id},
+                note="非 HR 试图解绑主管",
+            )
+            return FeedbackOutcome(handled=True, action="unbind_denied", reply_text=notice)
+
+        repository = SupervisorRepository(self.session)
+        supervisor = await repository.get_by_code(target)
+        if supervisor is None:
+            return None
+        if not supervisor.effective_open_id:
+            notice = f"「{target}」本来就没有人绑定，不用解。"
+            await self.notification.notify_supervisor(
+                hr_open_id, notice, thread_key=f"unbind:{target}", kind="unbind_noop"
+            )
+            return FeedbackOutcome(handled=True, action="unbind_noop", reply_text=notice)
+
+        had = supervisor.effective_open_id
+        supervisor.bound_open_id = None
+        supervisor.chat_id = ""
+        await self.session.flush()
+        # 职位快照回到「配置里的号」（可能为空）——留着旧号会让下一轮派发继续发给他。
+        positions = await self._positions_of(supervisor)
+        for position in positions:
+            position.supervisor_open_id = supervisor.effective_open_id
+        await self.session.flush()
+
+        await self.events.record(
+            "supervisor.unbound",
+            actor=Actor.HR,
+            object_type="supervisor",
+            object_id=supervisor.id,
+            detail={
+                "department": supervisor.department,
+                "open_id": had,
+                "positions": [p.code for p in positions],
+                "by": inbound.sender_id,
+            },
+            note="HR 在群里解绑该部门主管的飞书号",
+        )
+        notice = (
+            f"已解绑「{supervisor.department}」（原绑定 …{had[-6:]}）。\n"
+            f"该部门现在没人收派发消息；让接手的负责人回一句「绑定{supervisor.department}」即可。"
+        )
+        await self.notification.notify_supervisor(
+            hr_open_id, notice, thread_key=f"unbind:{target}", kind="unbind_ok"
+        )
+        return FeedbackOutcome(
+            handled=True,
+            action="supervisor_unbound",
+            detail={"department": supervisor.department, "open_id": had},
+            reply_text=notice,
+        )
+
+    async def _bindable_departments(self) -> list[str]:
+        """可绑定的部门名：取在招职位上的部门（配置同步过，一定有值）。"""
+        result = await self.session.execute(
+            select(Position.department).where(Position.active.is_(True)).distinct()
+        )
+        return sorted({row for row in result.scalars().all() if row})
+
+    async def _unbound_departments(self) -> list[str]:
+        """还没被人认领的部门（没有任何 open_id 指向它）。"""
+        result = await self.session.execute(
+            select(Supervisor).where(Supervisor.bound_open_id.is_(None))
+        )
+        rows = result.scalars().all()
+        # feishu_open_id 是配置里预先填的那个号：只要它还在，说明该部门已经有人收消息了，
+        # 但它不阻止别人来认领——所以只有连配置号都没有的才算「空着」。
+        return sorted({r.department for r in rows if r.department and not (r.feishu_open_id or "").strip()})
+
+    async def _reply_unknown_sender(self, inbound: InboundMessage) -> str:
+        """陌生人在群里说话时回一句，别装作没看见。
+
+        2026-11-14 实测：机器人刚在群里说「回复『筛选5份』我先给你挑出来」，
+        另一位同事回了「筛选5份」，机器人一个字都没回——他会以为机器人坏了，
+        而不是以为「自己没登记」。
+
+        代价控制：同一个人 10 分钟内只解释一次。群里闲聊的人不会每句话都收到骚扰，
+        但真想用的人一定拿得到下一步该干什么。
+        """
+        if inbound.channel != Channel.FEISHU or not inbound.sender_id:
+            return ""
+        open_id = inbound.sender_id
+        thread_key = f"unknown-sender:{open_id}"
+        cooldown = now_utc_naive() - timedelta(minutes=_UNKNOWN_SENDER_COOLDOWN_MINUTES)
+        history = await self.messages.list_by_thread(thread_key)
+        if any(
+            row.direction == Direction.OUTBOUND and row.sent_at and row.sent_at > cooldown
+            for row in history
+        ):
+            return ""
+
+        depts = await self._bindable_departments()
+        if depts:
+            how = f"如果你是我们登记过的主管，回一句「绑定{depts[0]}」就能认领（部门名换成你自己的）。"
+        else:
+            how = "如果你是我们登记过的主管，请联系 HR 登记你的飞书账号。"
+        text = f"我这边没认出您的身份，这条消息没有处理。\n{how}"
+        await self.notification.notify_supervisor(open_id, text, thread_key=thread_key, kind="unknown_sender")
+        logger.info("feedback.unknown_sender_replied", extra=log_extra(open_id=open_id[-8:]))
+        return text
+
     async def _resolve_supervisor(self, inbound: InboundMessage) -> Supervisor | None:
         """飞书按 open_id 认人，邮件按发件地址认人——两条路径都落到同一张 supervisors 表。"""
         if inbound.channel == Channel.FEISHU:
@@ -1249,8 +1781,22 @@ class FeedbackService:
         return await self._supervisor_by_email(inbound.sender_id)
 
     async def _supervisor_by_open_id(self, open_id: str) -> Supervisor | None:
+        """先按「他自己绑定的号」找，再按配置预置的号找。
+
+        两个字段都要查：刚上线时配置里预置了 open_id 的主管还没走过绑定流程，
+        只查 ``bound_open_id`` 会把他判成陌生人。
+        """
+        value = (open_id or "").strip()
+        if not value:
+            return None
         result = await self.session.execute(
-            select(Supervisor).where(Supervisor.feishu_open_id == open_id)
+            select(Supervisor).where(Supervisor.bound_open_id == value)
+        )
+        found = result.scalars().first()
+        if found is not None:
+            return found
+        result = await self.session.execute(
+            select(Supervisor).where(Supervisor.feishu_open_id == value)
         )
         return result.scalars().first()
 
@@ -1282,9 +1828,26 @@ class FeedbackService:
         return supervisor_from_position(position)
 
     async def _positions_of(self, supervisor: Supervisor) -> list[Position]:
+        """这个主管负责哪些在招职位。
+
+        按**部门**匹配，不再按 open_id：主管可以自己绑定、也可能还没绑定，
+        但「哪个部门归谁」是配置里写死的。open_id 只是通道，不是归属。
+        """
+        if supervisor.department:
+            result = await self.session.execute(
+                select(Position).where(
+                    Position.department == supervisor.department, Position.active.is_(True)
+                )
+            )
+            positions = list(result.scalars().all())
+            if positions:
+                return positions
+        open_id = supervisor.effective_open_id
+        if not open_id:
+            return []
         result = await self.session.execute(
             select(Position).where(
-                Position.supervisor_open_id == supervisor.feishu_open_id, Position.active.is_(True)
+                Position.supervisor_open_id == open_id, Position.active.is_(True)
             )
         )
         return list(result.scalars().all())

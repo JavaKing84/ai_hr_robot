@@ -56,6 +56,8 @@ class Settings(BaseSettings):
 
     # 路径
     config_path: Path = CONFIG_DIR / "positions.yaml"
+    #: 同义词表。只影响「比较」这一步，不改简历上抽出来的字段；文件不存在 = 不扩展。
+    alias_path: Path = CONFIG_DIR / "aliases.yaml"
     templates_dir: Path = CONFIG_DIR / "templates"
     var_dir: Path = BASE_DIR / "var"
 
@@ -89,8 +91,13 @@ class Settings(BaseSettings):
     # 确认请求发给谁；留空则发给该岗位主管，填了统一发给这个 HR。
     hr_feishu_open_id: str = ""
 
-    # 语义分影子模式：照常打分并留痕，但通过与否仍按规则分判定，避免名单整体平移。
-    semantic_shadow: bool = True
+    # 语义分影子模式：照常打分并留痕，但通过与否仍按规则分判定。
+    #
+    # 2026-11-14 默认关闭（=语义分参与判定）。原来默认开着的理由是「怕名单整体平移」，
+    # 但实测下来它变成了一种更隐蔽的伤害：模型给了 89/94 分、评语写「技能与 JD 高度重合」，
+    # 系统却按关键词规则把这个人淘汰了，两边从来没有对过账。规则负责「拦底线」，
+    # 语义负责「分好坏」，两个都要真的生效才谈得上准确。
+    semantic_shadow: bool = False
 
     # LLM
     llm_mode: Literal["auto", "live", "off"] = "auto"

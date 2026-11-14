@@ -15,7 +15,10 @@
 | 飞书群机器人推送 | 出站消息可走群 webhook，不再逐个 open_id 私信 | `FEISHU_WEBHOOK_URL` + `FEISHU_PUSH_TARGET=group` |
 | 面试通知确认闸门 | 面试通知先挂起，等 HR 回复「确认」才真正发邮件 | `INTERVIEW_NOTICE_REQUIRE_CONFIRM=true` |
 | 多供应商 LLM 降级链 | 主模型失败自动按顺序换下一家，全挂则回落到规则抽取 | `LLM_PROVIDERS`（JSON 数组） |
-| 语义分影子模式 + 深度解析 | 大模型打分落库留痕，但通过与否仍按规则分判定；附带 AI 亮点/风险/追问点 | `SEMANTIC_SHADOW=true`、`LLM_DEEP_ANALYSIS=true` |
+| 语义分参与判定 | 大模型打分与规则分融合后决定通过与否，附带 AI 亮点/风险/追问点 | `SEMANTIC_SHADOW=false`（默认） |
+| 硬性条件不静默淘汰 | 关键词判不合格但模型评分够高的，转「待人工复核」，主管可点名直接约 | 无开关，随筛选逻辑生效 |
+| 同义词匹配 | 简历写「北邮/K8s/NLP」，岗位写「北京邮电大学/Kubernetes/自然语言处理」，照样算命中；清单里重复写的同义项只算一项要求 | `config/aliases.yaml`（删除该文件即回到字面匹配） |
+| 主管自助绑定 | 主管在群里回一句「绑定技术部」，系统记住他的飞书号，不用 HR 抄 open_id；绑错了 HR 回「解绑技术部」 | 无开关，需 `FEISHU_MODE=live` |
 | 业务接口鉴权 | 除 `/health` 与飞书回调外，所有 `/api/v1/*` 都要令牌 | `API_TOKEN`（留空=只在 dev 放行） |
 | 运营视图（漏斗 / 指标） | `/ops/funnel`、`/ops/metrics`（Prometheus 文本）、`/recruitment/stats` | 无开关，随服务提供 |
 | 启动自动迁移 | 起服务时在咨询锁内 `alembic upgrade head`，多副本只有一个实例执行 | `AUTO_MIGRATE=true` |
@@ -198,7 +201,7 @@ hr_ai_robot/
 │   ├── base.py                      # 时间戳混入，统一存 UTC
 │   ├── candidate.py                 # 候选人表 + 10 个状态枚举
 │   ├── position.py                  # 职位表（含主管与规则快照）
-│   ├── supervisor.py                # 主管表：飞书 open_id + 邮箱
+│   ├── supervisor.py                # 主管表：部门 code + 自助绑定的 open_id + 邮箱
 │   ├── message.py                   # 收发消息表：正文、解析结果、状态
 │   ├── event.py                     # 事件流水表：动作、操作者、前后状态
 │   └── email_thread.py              # 邮件线程表：Message-ID、reply token
@@ -337,8 +340,9 @@ hr_ai_robot/
 
 ## 4. 本地开发指南
 
-> 本章命令于 2026-11-14 在 **Windows 11 + Python 3.12.15 + uv 0.13.8 + PostgreSQL 16（Docker）** 上逐条实跑，
-> 最终 206 个用例全绿。环境不一致时先看 4.8 的报错对照表。
+> 本章命令于 2026-11-14 在 **Windows 11 + Python 3.12.10 + uv 0.13.1 + PostgreSQL 16（Docker）/ 18.6（云库）** 上逐条实跑，
+> 最终 **412 个用例通过、0 失败**（其中「本机 5432 监听」那条环境用例本机有服务时才会跳过）。
+> 环境不一致时先看 4.9 的报错对照表。
 
 ### 4.0 三条命令跑起来
 
@@ -406,7 +410,7 @@ SCHEDULER_ENABLED=true
 
 ```bash
 uv run alembic upgrade head
-uv run alembic current          # 应显示 0004_message_lookup (head)
+uv run alembic current          # 应显示 0005_supervisor_binding (head)
 ```
 
 如果这个库**以前被应用直接跑过**（启动时 `create_all` 建了表、但没有 `alembic_version`），
@@ -438,11 +442,22 @@ uv run python scripts/sync_db.py --target postgresql://... --copy-data --yes
 ### 4.5 灌测试数据
 
 ```bash
-uv run python scripts/seed.py --reset
+uv run python scripts/seed.py              # 只同步职位与主管（幂等，可以天天跑）
+uv run python scripts/seed.py --reset      # 删表重建 + 同步（会清空数据）
 ```
 
-> ⚠️ `--reset` 会 drop 并重建 6 张业务表。库里有真实简历时不要加这个参数，
-> 用 `uv run python scripts/seed.py` 只同步职位与主管。
+> ⚠️ `--reset` 会 drop 并重建 6 张业务表，**不可恢复**。现在它有硬护栏：
+> 目标库名必须以 `_test` 或 `_e2e` 结尾，否则直接报错退出
+> （`core/db.py::assert_disposable_database`）。要清库就指向一次性库：
+>
+> ```bash
+> DATABASE_URL=postgresql+asyncpg://hr:hr@localhost:5432/hr_ai_robot_e2e \
+>   uv run python scripts/seed.py --reset
+> ```
+>
+> 这道护栏挡的是真实事故：`.env` 指向云库时为了看演示效果跑一次 `demo.py`，
+> 六张表连同候选人、事件、消息留痕一起消失，而 `alembic_version` 不动——
+> 事后查版本号还是 head，很像「库是好的，只是数据没了」。
 
 ### 4.6 跑通闭环（不开服务）
 
@@ -473,6 +488,12 @@ curl http://127.0.0.1:8000/api/v1/recruitment/positions
 `/health` 的 `components` 会回显 feishu / mail / llm 模式、职位数、`auth` 是否开启、
 入站轮询间隔，一眼看出配没配对。接口文档：`http://127.0.0.1:8000/docs`。
 
+> **`/health` 会真的连一次库**（`SELECT 1`，3 秒超时）：库连不上返回 **503 +
+> `status=unavailable`**，`components.database_error` 带原因；库正常时附带
+> `database_latency_ms`。所以它可以当存活探针用——「进程起来了」和「能用」在这里是两件事。
+> 配置加载失败但库正常时返回 200 + `status=degraded`，避免把配置问题伪装成故障。
+> 如果你要的是「只探进程、不看依赖」，别接 `/health`，另起一个 `/livez` 更合适。
+
 > ⚠️ **业务接口现在要鉴权**。`.env` 里配了 `API_TOKEN` 就必须带令牌，
 > 两种写法等价：`-H "X-API-Token: $API_TOKEN"` 或 `-H "Authorization: Bearer $API_TOKEN"`；
 > 不带令牌一律 401。健康检查 `/health` 和飞书回调 `/api/v1/feishu/webhook` 不需要令牌
@@ -485,24 +506,27 @@ curl http://127.0.0.1:8000/api/v1/recruitment/positions
 > curl -H "X-API-Token: $API_TOKEN" "http://127.0.0.1:8000/api/v1/ops/metrics"
 > ```
 
-### 4.8 跑测试（206 个）
+### 4.8 跑测试（412 个）
 
-测试库要先存在，且表要归跑测试的账号所有：
+测试库**不用手工建**：`conftest.py` 发现 `TEST_DATABASE_URL` 指向的库不存在时会自动创建
+（账号需要有 `CREATEDB`）。库存在但表属于别的账号时，才需要手工重建 schema。
 
 ```bash
-# 只需一次（hr 没有 CREATEDB，必须用超级用户建）
-docker exec -it <PG容器> psql -U postgres -c "CREATE DATABASE hr_ai_robot_test OWNER hr;"
-
 TEST_DATABASE_URL=postgresql+asyncpg://hr:hr@localhost:5432/hr_ai_robot_test \
 TEST_PG_AUTOSTART=0 uv run pytest -q
 ```
 
 ```text
-206 passed
+412 passed
 ```
 
+> 跳过的那条是 `test_prefer_local_switches_when_local_port_open`，需要本机 5432 有
+> PostgreSQL 才能验证「优先用本机库」的分支，没有监听就 skip。
+>
 > `TEST_PG_AUTOSTART=0` 禁止 pytest 自动 `docker compose up`（本机 5432 被占用时必须关）。
 > 测试会 TRUNCATE 测试库的表，`TEST_DATABASE_URL` 千万别指向有数据的库。
+> 另外 `pytest` 退出码可能是 1 而用例全绿——它清理临时目录时被本机批量删除保护拦住了；
+> 权威口径看 `--junitxml` 里的 `failures/errors`，不要只看 `$?`。
 
 ### 4.9 报错对照表
 
@@ -513,6 +537,7 @@ TEST_PG_AUTOSTART=0 uv run pytest -q
 | `relation "positions" already exists` | 库是 `create_all` 建的，没有 `alembic_version` | `alembic stamp 0001_initial` 再 `upgrade head` |
 | `permission denied for table xxx` | 表属于别的账号（如 postgres） | 超级用户执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION hr;` |
 | `permission denied to create database` | `hr` 没有 CREATEDB | 超级用户先建 `hr_ai_robot_test`，并设 `TEST_PG_AUTOSTART=0` |
+| `拒绝在库 'hr_ai_robot' 上执行清空并重建业务表` | 清库脚本（`demo.py` / `seed.py --reset`）指到了非一次性库 | 换成 `_test` / `_e2e` 结尾的库；这是护栏，不是 bug |
 | `port is already allocated` | 5432 被其他容器占用 | 走情况 B，或改 compose 端口映射 |
 | 中文路径下 `uv sync` 报错 | 项目路径含空格/中文 | 把仓库放到纯英文路径 |
 
@@ -556,9 +581,35 @@ uv run alembic check          # 校验「模型 vs 迁移」有无漂移
 
 ### 4.13 常见疑问
 
+**主管的飞书号怎么填？不填行不行？**
+不填也行，而且**推荐不填**。`positions.yaml` 里部门的 `supervisor.feishu_open_id` 可以留空，
+主管进群后自己回一句「绑定技术部」，系统就把他这个飞书号认到这个部门上（写入 `supervisors.bound_open_id`），
+并在 `positions.supervisor_open_id` 上对齐一份快照，下一次派发就发到他这儿。
+
+留空的好处：`open_id` 是**应用内**标识，同一个人在不同应用里不是同一个值，HR 从别处抄一个填进来
+很可能抄成另一个应用的视角；他自己说一句话，拿到的一定是当前应用视角的真值。
+
+绑定有两条边界：一个飞书号只能管一个部门；一个部门只能被绑一次（后到的人会被回绝）。
+绑定成功会抄送一句给 HR——群里谁都能发那句话，绑错了得有人看得见。
+绑错部门时 HR 回一句「解绑市场部」即可（只有 `HR_FEISHU_OPEN_ID` 本人能解，别人喊不算数）。
+
 **为什么仓库根目录没有 `main.py`？**
 入口是包内的 `core/main.py`（`python -m core.main`），Dockerfile 也用它。
 根目录再放一个 `main.py` 只会变成两份入口，迟早不一致。
+
+**简历写「北邮」「K8s」「NLP」，岗位要求写的是全称，会被判不合格吗？**
+不会，前提是 `config/aliases.yaml` 里有对应关系。匹配前两边都会归一到规范名，
+所以「北邮」= 「北京邮电大学」、「K8s」= 「Kubernetes」、「NLP」= 「自然语言处理」。
+
+加一个同义词就是在对应分组下写一行：`大语言模型: [LLM, 大模型, 大语言模型, GPT]`。
+左边是规范名，方括号里是各种写法；同一个别名不能挂在两行上（启动时会直接报错）。
+改完不用重启，下一轮闭环生效。
+
+顺带解决一类更容易被忽略的问题：清单里同时写了「NLP」和「自然语言处理」时，
+这两项算**一个**要求，不再把分母撑大——改前 9 项里含 2 对同义项，等于凭空扣掉两档分。
+
+注意这是**词典**，不是语义理解：表里没有的说法（比如「文本挖掘」算不算「自然语言处理」）
+仍然不命中，那种情况靠「待人工复核」兜底。删掉这个文件，匹配就回到纯字面。
 
 **为什么以前 `pip install -r requirements.txt` 要装 5 分钟？**
 `requirements.txt` 里有 `unstructured[pdf,docx]`，它会连带 torch / transformers / spacy，约 2GB。

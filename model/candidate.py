@@ -31,6 +31,7 @@ class CandidateStatus:
     PARSED = "parsed"                          # 已解析
     SCREENED_PASSED = "screened_passed"        # 已筛选（通过）
     SCREENED_REJECTED = "screened_rejected"    # 已筛选（淘汰，不再进入后续）
+    NEEDS_REVIEW = "needs_review"              # 硬性条件存疑：规则判不合格、语义判断相反，等人工复核
     DISPATCHED = "dispatched"                  # 已发主管
     SUPERVISOR_FEEDBACK = "supervisor_feedback"  # 主管已反馈（进入面试名单）
     INTERVIEW_NOTIFIED = "interview_notified"   # 已邮件通知
@@ -44,6 +45,7 @@ class CandidateStatus:
         PARSED,
         SCREENED_PASSED,
         SCREENED_REJECTED,
+        NEEDS_REVIEW,
         DISPATCHED,
         SUPERVISOR_FEEDBACK,
         INTERVIEW_NOTIFIED,
@@ -58,6 +60,7 @@ class CandidateStatus:
         PARSED: "已解析",
         SCREENED_PASSED: "筛选通过",
         SCREENED_REJECTED: "筛选淘汰",
+        NEEDS_REVIEW: "待人工复核",
         DISPATCHED: "已发主管",
         SUPERVISOR_FEEDBACK: "主管已反馈",
         INTERVIEW_NOTIFIED: "已邮件通知",

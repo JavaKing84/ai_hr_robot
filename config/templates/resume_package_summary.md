@@ -24,3 +24,14 @@
 - 简历文件：{{ c.resume_filename }}
 
 {% endfor %}
+{% if review -%}
+## 待人工复核（硬性条件存疑，需你确认）
+
+系统按规则判他们「不符合」，但语义判断给出的结论相反，所以没有直接淘汰，
+简历放在压缩包的「待复核」目录里。**他们不计入上面的通过人数。**
+
+{% for c in review -%}
+- {{ c.name }}（规则分 {{ c.score }}）｜{{ c.dimension }}：{{ c.reason }}
+{% endfor -%}
+
+{% endif -%}

@@ -147,7 +147,11 @@ class EmailThreadService:
             position = (
                 await self.session.execute(
                     select(Position)
-                    .where(Position.supervisor_open_id == supervisor.feishu_open_id, Position.active.is_(True))
+                    # 按部门定位他的职位：主管可以还没绑定 open_id（那一列是空的），
+                    # 「哪个部门归谁」却一定在配置里写着。
+                    .where(
+                        Position.department == supervisor.department, Position.active.is_(True)
+                    )
                     .order_by(Position.id)
                     .limit(1)
                 )

@@ -49,6 +49,10 @@ class ScreeningResult(BaseModel):
     semantic_applied: bool = False
     #: 语义分说明：不可用原因（超时/无 key/权重为 0），或模型给出的评分理由
     semantic_note: str = ""
+    #: 规则判不合格（硬性条件未过），但模型给的分高于阈值 —— 两边判断相反，
+    #: 不直接淘汰，转人工复核让主管看原件决定。
+    needs_review: bool = False
+    review_reason: str = ""
     #: 大模型深度解析结果：{dimensions, strengths, risks, interview_focus, provider}
     #: 为空表示「这一份没跑深度解析」（LLM 不可用 / 未开启 / 硬条件已淘汰）
     deep_analysis: dict[str, Any] = Field(default_factory=dict)
@@ -60,6 +64,8 @@ class ScreeningResult(BaseModel):
             if self.hard_unknown:
                 text += f"；{len(self.hard_unknown)} 项字段缺失未参与淘汰，建议人工复核"
             return text
+        if self.needs_review:
+            return self.review_reason or "规则与模型判断相反，已转人工复核"
         if self.hard_failed:
             return "硬性条件未通过：" + "；".join(self.hard_failed)
         return f"加权得分 {self.score:.1f} 低于阈值 {self.threshold:.0f}"

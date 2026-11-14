@@ -5,7 +5,12 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import asyncio
+import time
+from typing import Any
+
+from fastapi import FastAPI, Response
+from sqlalchemy import text
 
 from config.settings import Settings, get_settings
 from core.deps import Container, build_container, get_container, set_container
@@ -47,17 +52,38 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     include_routers(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["ops"], summary="健康检查")
-    async def health() -> HealthResponse:
+    async def health(response: Response) -> HealthResponse:
+        """健康检查：**真的连一次库**，连不上回 503。
+
+        2026-11-14 修：原实现只看 ``current.config_error``，数据库整个连不上时
+        仍然回 ``200 {"status":"ok"}``。而 ``docker-compose.yml``、``Dockerfile``
+        和云平台的存活探针都打这个接口——故障期间探针一路绿，业务接口全 500，
+        定位时间全花在"服务明明是健康的"这个假象上。现在：
+        - 探库成功 → 200 ``status=ok``；
+        - 探库失败 → 503 ``status=unavailable``，``components.database_error`` 带原因；
+        - 配置加载失败（不是库的问题）→ 200 ``status=degraded``，与"服务活着"区分开。
+        """
         current = get_container()
         local_now = now_local(current.settings.timezone)
+        db_ok, db_error, db_latency = await _probe_database(current)
+
+        configured = not current.config_error
+        # 库挂了 = 不可用（503，让探针摘流量）；配置有问题但库活着 = 降级（200，仍可排查）
+        status = "ok" if (db_ok and configured) else ("degraded" if db_ok else "unavailable")
+        if not db_ok:
+            response.status_code = 503
+
         return HealthResponse(
-            status="ok" if not current.config_error else "degraded",
+            status=status,
             app=current.settings.app_name,
             environment=current.settings.environment,
             time=local_now.isoformat(timespec="seconds"),
             scheduler_running=scheduler_running(app),
             components={
                 "database": current.settings.database_url.split("://")[0],
+                "database_ok": db_ok,
+                "database_latency_ms": db_latency,
+                "database_error": db_error,
                 "feishu_mode": current.settings.feishu_mode,
                 "mail_mode": current.settings.mail_mode,
                 "llm_enabled": current.settings.llm_enabled,
@@ -73,6 +99,30 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         )
 
     return app
+
+
+async def _probe_database(container: Any, *, timeout: float = 3.0) -> tuple[bool, str, float]:
+    """执行 ``SELECT 1`` 探测数据库；返回 (是否可用, 错误摘要, 耗时毫秒)。
+
+    连库放在 ``wait_for`` 里：网络不通时 asyncpg 的建连可能挂满 TCP 超时，
+    探针被拖到几十秒会被上层判成"探针本身坏了"。
+    """
+
+    started = time.perf_counter()
+
+    async def _ping() -> None:
+        async with container.engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.wait_for(_ping(), timeout=timeout)
+    except asyncio.TimeoutError:
+        elapsed = round((time.perf_counter() - started) * 1000, 2)
+        return False, f"探库超时（>{timeout}s）", elapsed
+    except Exception as exc:  # noqa: BLE001 - 探针不抛异常，只回报状态
+        elapsed = round((time.perf_counter() - started) * 1000, 2)
+        return False, f"{type(exc).__name__}: {exc}"[:200], elapsed
+    return True, "", round((time.perf_counter() - started) * 1000, 2)
 
 
 __all__ = ["create_app"]

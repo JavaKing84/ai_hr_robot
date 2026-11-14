@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="docx-page-size" content="A4">
+<title>2026-11-14 项目改动说明</title>
+<style>
+  @page { @bottom-center { content: counter(page); } }
+  @page cover { @bottom-center { content: none; } }
+  section[role="cover"] { page: cover; }
+
+  :root {
+    --fs-h1: 16pt;
+    --fs-h2: 13pt;
+    --fs-h3: 12pt;
+    --fs-body: 12pt;
+    --fs-small: 9.5pt;
+    --fs-cover-title: 30pt;
+    --fs-cover-sub: 15pt;
+    --fs-cover-cat: 11pt;
+    --ff-body: "SimSun", "宋体", serif;
+    --ff-head: "SimHei", "黑体", sans-serif;
+    --ff-mono: "Consolas", "Courier New", monospace;
+    --lh-body: 1.65;
+    --color-primary: #1565C0;
+    --color-heading: #1A237E;
+    --color-text: #212121;
+    --color-muted: #616161;
+    --color-border: #E0E0E0;
+    --color-bg: #FFFFFF;
+    --color-surface: #F5F7FA;
+    --color-emphasis: #C62828;
+    --spacing-xs: 0.2em;
+    --spacing-sm: 0.35em;
+    --spacing-md: 0.55em;
+    --spacing-cell: 0.45em;
+    --spacing-lg: 1em;
+    --spacing-xl: 1.6em;
+    --spacing-paragraph: 0.55em;
+    --spacing-section: 1.6em;
+    --spacing-block: 0.9em;
+    --spacing-list: 2.2em;
+    --spacing-toc-indent: 1.6em;
+    --cover-offset: 5.5cm;
+    --toc-offset: 1.2cm;
+    --page-content-width: 15.6cm;
+  }
+
+  body {
+    font-family: var(--ff-body);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    color: var(--color-text);
+    background: var(--color-bg);
+    max-width: var(--page-content-width);
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  /* 封面 */
+  .cover-wrap { padding-top: var(--cover-offset); }
+  .cover-cat {
+    font-family: var(--ff-head); font-size: var(--fs-cover-cat); font-weight: 700;
+    color: var(--color-primary); letter-spacing: 0.14em; text-align: left;
+    margin-bottom: var(--spacing-lg); text-indent: 0;
+  }
+  .cover-title {
+    font-family: var(--ff-head); font-size: var(--fs-cover-title); font-weight: 700;
+    color: var(--color-heading); line-height: 1.28; text-align: left;
+    margin-bottom: var(--spacing-md); text-indent: 0;
+  }
+  .cover-sub {
+    font-family: var(--ff-body); font-size: var(--fs-cover-sub); color: var(--color-muted);
+    text-align: left; margin-bottom: var(--spacing-xl); text-indent: 0;
+  }
+  .cover-meta {
+    font-family: var(--ff-body); font-size: var(--fs-small); color: var(--color-muted);
+    text-align: left; text-indent: 0; line-height: 1.9;
+  }
+
+  /* 目录 */
+  .toc-wrap { padding-top: var(--toc-offset); }
+  .toc-head {
+    font-family: var(--ff-head); font-size: var(--fs-h2); font-weight: 700;
+    color: var(--color-heading); text-align: left;
+    margin-bottom: var(--spacing-lg); text-indent: 0;
+  }
+  .toc-list, .toc-list ol { list-style: none; list-style-type: none; padding-left: 0; margin: 0; }
+  .toc-list > li {
+    font-family: var(--ff-body); font-size: var(--fs-body); color: var(--color-text);
+    margin-bottom: var(--spacing-sm); text-indent: 0; line-height: 1.5;
+  }
+  .toc-list > li > a {
+    font-family: var(--ff-body); font-size: var(--fs-body); color: var(--color-text);
+    text-decoration: none;
+  }
+  .toc-list ol { padding-left: var(--spacing-toc-indent); margin-top: var(--spacing-xs); }
+  .toc-list ol > li {
+    font-family: var(--ff-body); font-size: var(--fs-small); color: var(--color-muted);
+    margin-bottom: var(--spacing-xs); text-indent: 0;
+  }
+  .toc-list ol > li > a {
+    font-family: var(--ff-body); font-size: var(--fs-small); color: var(--color-muted);
+    text-decoration: none;
+  }
+
+  /* 正文 */
+  h1 {
+    font-family: var(--ff-head); font-size: var(--fs-h1); font-weight: 700;
+    color: var(--color-heading); text-align: left;
+    margin-top: var(--spacing-xl); margin-bottom: var(--spacing-lg);
+    text-indent: 0; line-height: 1.35;
+  }
+  h2 {
+    font-family: var(--ff-head); font-size: var(--fs-h2); font-weight: 700;
+    color: var(--color-primary); text-align: left;
+    margin-top: var(--spacing-xl); margin-bottom: var(--spacing-md);
+    text-indent: 0; line-height: 1.4;
+  }
+  h3 {
+    font-family: var(--ff-head); font-size: var(--fs-h3); font-weight: 700;
+    color: var(--color-text); text-align: left;
+    margin-top: var(--spacing-lg); margin-bottom: var(--spacing-sm);
+    text-indent: 0; line-height: 1.45;
+  }
+  p {
+    font-family: var(--ff-body); font-size: var(--fs-body); color: var(--color-text);
+    text-align: justify; text-indent: 2em;
+    margin-bottom: var(--spacing-paragraph); line-height: var(--lh-body);
+  }
+  .lead {
+    font-family: var(--ff-body); font-size: var(--fs-body); color: var(--color-text);
+    text-align: justify; text-indent: 2em; line-height: var(--lh-body);
+    border-left: 3pt solid var(--color-primary);
+    padding: var(--spacing-lg); margin-bottom: var(--spacing-lg);
+  }
+  .em { font-family: var(--ff-body); color: var(--color-emphasis); font-weight: 700; }
+  strong { font-family: var(--ff-body); font-weight: 700; color: var(--color-heading); }
+  code {
+    font-family: var(--ff-mono);
+    font-size: var(--fs-small); color: var(--color-primary);
+  }
+
+  ul, ol { margin: 0 0 var(--spacing-paragraph) 0; padding-left: var(--spacing-list); }
+  li {
+    font-family: var(--ff-body); font-size: var(--fs-body); color: var(--color-text);
+    text-align: justify; margin-bottom: var(--spacing-xs);
+    line-height: var(--lh-body); text-indent: 0;
+  }
+
+  /* 执行摘要 */
+  .executive-summary {
+    border-left: 3pt solid var(--color-primary);
+    background: var(--color-surface);
+    padding: var(--spacing-lg);
+    margin: var(--spacing-lg) 0 var(--spacing-xl) 0;
+  }
+  .executive-summary h1 {
+    margin-top: 0;
+    margin-bottom: var(--spacing-md);
+  }
+  .executive-summary p { text-align: justify; }
+
+  /* 表格 */
+  table {
+    width: 100%; border-collapse: collapse;
+    margin: var(--spacing-md) 0 var(--spacing-lg) 0;
+    font-family: var(--ff-body); font-size: var(--fs-small);
+  }
+  table caption {
+    font-family: var(--ff-head); font-size: var(--fs-small); color: var(--color-muted);
+    text-align: left; text-indent: 0; padding-bottom: var(--spacing-sm);
+  }
+  th {
+    font-family: var(--ff-head); font-size: var(--fs-small); font-weight: 700;
+    color: var(--color-heading); background: var(--color-surface);
+    border: 0.5pt solid var(--color-border); padding: var(--spacing-cell);
+    text-align: left; line-height: 1.4;
+  }
+  td {
+    font-family: var(--ff-body); font-size: var(--fs-small); color: var(--color-text);
+    border: 0.5pt solid var(--color-border); padding: var(--spacing-cell);
+    text-align: left; line-height: 1.45; text-indent: 0;
+  }
+  td.num { text-align: center; }
+
+  .note {
+    font-family: var(--ff-body); font-size: var(--fs-small); color: var(--color-muted);
+    text-align: left; text-indent: 0; background: var(--color-surface);
+    padding: var(--spacing-cell);
+    margin: var(--spacing-sm) 0 var(--spacing-lg) 0; line-height: 1.55;
+  }
+</style>
+</head>
+<body>
+
+<section role="cover">
+  <div class="cover-wrap">
+    <p class="cover-cat">TECHNICAL CHANGE LOG</p>
+    <p class="cover-title">2026-11-14<br>项目改动说明</p>
+    <p class="cover-sub">hr-ai-robot 单日五批次变更记录与验证结果</p>
+    <p class="cover-meta">项目：智能招聘机器人（hr-ai-robot）<br>日期：2026 年 11 月 14 日<br>范围：代码、配置、数据模型、测试与验证报告</p>
+  </div>
+</section>
+
+<section role="cover">
+  <div class="toc-wrap">
+    <p class="toc-head">目　录</p>
+    <ol class="toc-list">
+      <li><a href="#section-1">一、核心结论</a></li>
+      <li><a href="#section-2">二、五个批次总览</a></li>
+      <li><a href="#section-3">三、逐批次说明</a>
+        <ol>
+          <li><a href="#section-3-1">3.1　批次一：HR 用一句话录岗位</a></li>
+          <li><a href="#section-3-2">3.2　批次二：主管在邮箱里回复</a></li>
+          <li><a href="#section-3-3">3.3　批次三：全流程实测，修 8 处</a></li>
+          <li><a href="#section-3-4">3.4　批次四：三阶段升级</a></li>
+          <li><a href="#section-3-5">3.5　批次五：同义词，匹配层放宽</a></li>
+        </ol>
+      </li>
+      <li><a href="#section-4">四、关键数据</a>
+        <ol>
+          <li><a href="#section-4-1">4.1　六份简历的分数变化</a></li>
+          <li><a href="#section-4-2">4.2　别名表开关对照</a></li>
+          <li><a href="#section-4-3">4.3　用例数演进</a></li>
+        </ol>
+      </li>
+      <li><a href="#section-5">五、改动文件清单</a>
+        <ol>
+          <li><a href="#section-5-1">5.1　新增文件</a></li>
+          <li><a href="#section-5-2">5.2　修改文件</a></li>
+        </ol>
+      </li>
+      <li><a href="#section-6">六、遗留问题与风险</a></li>
+      <li><a href="#section-7">七、后续建议</a></li>
+    </ol>
+  </div>
+</section>
+
+<section role="body" data-page-restart="1">
+
+<p class="lead">本文记录 2026 年 11 月 14 日一天内对招聘机器人项目所做的全部改动，按五个批次顺序排列。每个批次写清三件事：改了什么、为什么改、怎么验证的。文末附全量测试演进、文件清单与遗留问题。</p>
+
+<div class="executive-summary">
+
+<h1 id="section-1">一、核心结论</h1>
+
+<p>一天内完成五个批次、41 个文件的改动（32 个已跟踪文件净增 <span class="em">2017 行</span>、删减 160 行，另新增 5 个源文件与 3 个验证目录），全量用例从 <span class="em">375 条增至 412 条</span>，最终 412 通过、0 失败。</p>
+
+<p>四项可以直接感知的变化：</p>
+
+<table>
+  <thead>
+    <tr><th style="width:22%">变化</th><th style="width:39%">改动前</th><th style="width:39%">改动后</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>关键词误杀</td><td>何思远规则分 52.54，被直接淘汰</td><td>规则分 77.14，通过筛选</td></tr>
+    <tr><td>主管飞书号</td><td>需 HR 从飞书后台抄 open_id 填进 YAML，抄不到就发不出去</td><td>主管在群里回一句「绑定技术部」即可自助认领</td></tr>
+    <tr><td>语义分作用</td><td>默认影子模式，模型给 89 分也不影响判定</td><td>默认参与判定；硬性条件不通过但模型评分够高的，转「待人工复核」</td></tr>
+    <tr><td>同义词</td><td>简历写「北邮」不认「北京邮电大学」</td><td>匹配前两边归一到规范名，301 条写法覆盖 73 个规范名</td></tr>
+  </tbody>
+</table>
+
+</div>
+
+<h1 id="section-2">二、五个批次总览</h1>
+
+<table>
+  <thead>
+    <tr><th style="width:8%">批次</th><th style="width:10%">时段</th><th style="width:26%">主题</th><th style="width:32%">性质</th><th style="width:24%">全量用例</th></tr>
+  </thead>
+  <tbody>
+    <tr><td class="num">一</td><td>上午</td><td>HR 在飞书里一句话录岗位</td><td>修 2 个「改了却没生效」的 bug</td><td>—</td></tr>
+    <tr><td class="num">二</td><td>上午</td><td>主管在邮箱里直接回复</td><td>修 3 个 bug，打通一条从未跑通的链路</td><td>—</td></tr>
+    <tr><td class="num">三</td><td>下午</td><td>全流程实测</td><td>修 8 处，抓到一个「日期错 11 天」的 P0</td><td>375 通过 / 1 跳过</td></tr>
+    <tr><td class="num">四</td><td>晚上</td><td>止血 → 打分 → 上线就绪（三阶段）</td><td>新增算子、状态、数据模型</td><td>379 → 384 → 394 通过</td></tr>
+    <tr><td class="num">五</td><td>深夜</td><td>同义词匹配</td><td>新增归一化与别名词典</td><td>412 通过 / 0 失败</td></tr>
+  </tbody>
+</table>
+
+<p>批次一到三是「把已有功能修到真能用」，批次四到五是「按能力边界补齐上线条件」。前者处理的是「代码写了但没生效」，后者处理的是「生效了但结果不对」。</p>
+
+<h1 id="section-3">三、逐批次说明</h1>
+
+<p>下面按时间顺序展开。批次一到三偏「修 bug」，读起来琐碎，但每一条都是真实踩到的；批次四到五是能力升级，会额外说明判断依据。</p>
+
+<h2 id="section-3-1">3.1　批次一：HR 用一句话录岗位</h2>
+
+<p><strong>改了什么。</strong>岗位配置原本要 HR 手改 <code>config/positions.yaml</code>，缩进错一格整轮任务起不来。代码里其实已有「发一段 JD → 模型抽成岗位配置」的能力，但它是<strong>直接生效</strong>的：抽完落盘，下一轮就按它筛简历。本轮把它改成「先暂存、再确认、确认后才生效」，并修掉两个真 bug。</p>
+
+<table>
+  <thead>
+    <tr><th style="width:22%">问题</th><th style="width:44%">表现</th><th style="width:34%">根因</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>改岗位等于没改，还回「已录入」</td><td>HR 说「后端岗改成五年经验」，回复「已录入」，但筛选仍按旧配置执行</td><td>同 code 的草稿被主配置压掉（遇到同 code 直接跳过）</td></tr>
+    <tr><td>不同岗位撞同一个 code</td><td>「3 年经验的产品经理」和「3 年经验的后端」都算成 code=3，后录的覆盖先录的</td><td>标识生成只保留 ascii，中文标题里唯一的 ascii 是数字</td></tr>
+  </tbody>
+</table>
+
+<p>第一类失败比直接报错难查得多：数据没变、人被告知改好了。修法是草稿覆盖主配置，并把「岗位标识」改为必须含两个连续字母，否则走整段 JD 的 md5 哈希。</p>
+
+<p><strong>验证。</strong>新增 <code>tests/test_job_posting_flow.py</code> 共 20 条端到端用例。</p>
+
+<h2 id="section-3-2">3.2　批次二：主管在邮箱里回复</h2>
+
+<p><strong>改了什么。</strong>「主管直接在简历邮件上回复」这条路径代码早就写好，但 <code>email_threads</code> 表一直是 0 行、零测试，等于从没真跑过。开跑后挖出三个 bug，其中一个会让整条链路根本不生效。</p>
+
+<table>
+  <thead>
+    <tr><th style="width:26%">问题</th><th style="width:44%">根因</th><th style="width:30%">影响</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>最要命：回信永远匹配不上原邮件</td><td>Message-ID 发信时带尖括号，收信解析时被剥掉，两边格式不一致</td><td>线程表永远为空，只能靠发件人兜底</td></tr>
+    <tr><td>兜底也常失败</td><td>查主管时只查主管表</td><td>该表因飞书号唯一索引被挤成一行时，三位主管只剩一位能认出来</td></tr>
+    <tr><td>真机才发现：自投回流</td><td>机器人自己发出的邮件回流到收件箱被当成新来信</td><td>可能触发自我循环</td></tr>
+  </tbody>
+</table>
+
+<p>修法：Message-ID 统一去尖括号后存储与查询；补岗位表上的主管邮箱兜底；识别并忽略自投回流。本轮<strong>没有</strong>新增数据库表、没有数据库迁移。</p>
+
+<p><strong>验证。</strong>新增 <code>tests/test_supervisor_email_reply.py</code> 16 条；改 1 条老测试的 Message-ID 断言（存储格式变了，不改就是假失败）。</p>
+
+<h2 id="section-3-3">3.3　批次三：全流程实测，修 8 处</h2>
+
+<p><strong>改了什么。</strong>上一轮体检出的 5 条缺陷先修掉，再在云库一次性库上跑真飞书全流程。验收过程中又抓到 3 个「看起来正常、实际在骗人」的问题。</p>
+
+<table>
+  <thead>
+    <tr><th style="width:6%">序</th><th style="width:26%">改动</th><th style="width:68%">说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td class="num">1</td><td>日期解析补「只有日、没有月」</td><td>「26 号」先按本月，过了顺次月，并排除「12 号会议室」这类房号</td></tr>
+    <tr><td class="num">2</td><td>清库护栏</td><td>重置数据前校验目标库名，非测试库、非一次性库直接拒绝</td></tr>
+    <tr><td class="num">3</td><td>健康检查真连库</td><td>真跑一条查询（3 秒超时），连不上返回 503，新增延迟与错误字段</td></tr>
+    <tr><td class="num">4</td><td>示例脚本去写死</td><td>主管 open_id 改从配置文件取，删掉硬编码的 mock 值</td></tr>
+    <tr><td class="num">5</td><td>共用 open_id 告警</td><td>多部门共用同一飞书号时记事件并返回冲突清单</td></tr>
+    <tr><td class="num">6</td><td>回执称呼与认人</td><td>称呼改取职位上的主管职称；非人名过滤三层（地点、时间、连接词黑名单，同段剩余字不算并列人，四字只认复姓）</td></tr>
+    <tr><td class="num">7</td><td>部署配置对齐</td><td>编排文件库名统一，补齐接口口令</td></tr>
+    <tr><td class="num">8</td><td>README 同步</td><td>用例数、运行时版本、测试库自动创建、清库护栏、503 语义</td></tr>
+  </tbody>
+</table>
+
+<p><strong>抓到的 P0。</strong>同一句「26 号上午 10 点」，改前落库为 2026-11-15（早 11 天），改后 2026-11-26，群消息可逐条对照。</p>
+
+<p><strong>验证。</strong>云库一次性库跑完整闭环：6 份自写简历 84 秒内完成解析与筛选（3 通过 3 淘汰）、3 个部门包真发飞书群、主管点名单 → 2 封面试通知 → 候选人改期 → 主管同意 → 补发确认。全量 375 用例通过、1 跳过。</p>
+
+<h2 id="section-3-4">3.4　批次四：三阶段升级</h2>
+
+<p>这一批是本轮主体，按「先止血、再改打分、最后改数据模型」推进，每阶段做完先跑全量用例再做真飞书端到端，通过后才进入下一阶段。</p>
+
+<h3>1. 阶段 A：止血（只改说错话与重复动作）</h3>
+
+<p>不碰打分逻辑、不碰库结构，六处改动：</p>
+
+<ol>
+  <li>派发文案按「飞书送达 / 邮箱送达」分三路，不再在演练模式下说「已发您邮箱」。</li>
+  <li>排期回执拆三路（待确认 N 份 / 邮件已投递 / 演练只存档）——原先把「审批闸门」和「演练模式」混成一句话。</li>
+  <li>同一时间重复排期不再重发通知。主判据放在反馈处理层（改期且时间相同则跳过），通知层再加一道兜底。</li>
+  <li>陌生人在群里说话会收到一条说明加绑定指引，同一人 10 分钟冷却；冷却期内接口返回空文案并带原因，避免命令行工具打印「已回话」但群里实际没消息。</li>
+  <li>命令行速览的时间戳改本地时区（原来打 UTC，和群里对不上）。</li>
+  <li>新增候选人状态「待人工复核」，统计口径同步。</li>
+</ol>
+
+<p><strong>结果：379 通过、1 跳过。</strong>这里踩过一个坑值得记：幂等判断最初放在通知层，结果破坏了面试通知的审批闸门——确认时状态已是「待确认」且时间相同，被误判为重复而跳过，5 个用例当场挂掉。改为「只在反馈层、且是改期场景」判断后才正确。</p>
+
+<h3>2. 阶段 B：路线 1，让打分说真话</h3>
+
+<table>
+  <thead>
+    <tr><th style="width:26%">改动</th><th style="width:74%">具体做法</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>拆算子</td><td>新增「等价选项」（命中即满分）与「硬性组合」（按比例且必须全中）两种算子；原有的覆盖度算子保留给技能、项目亮点这类清单</td></tr>
+    <tr><td>语义分参与判定</td><td>影子模式默认值由开启改为关闭</td></tr>
+    <tr><td>硬失败不静默淘汰</td><td>硬性条件不通过也调模型；语义分达阈值则转「待人工复核」而非淘汰</td></tr>
+    <tr><td>待复核可见</td><td>派发文案加一段「另有 N 人硬性条件存疑」、压缩包内加待复核子目录、HR 日报加一句、待复核者主管可点名直接约</td></tr>
+  </tbody>
+</table>
+
+<p>配置侧按清单性质逐条选算子，最终 6 处用等价选项、10 处用覆盖度。中途曾全量换成等价选项，立刻出现「全满分」——一位 0 年经验的候选人拿到 100 分，说明等价语义不能套在覆盖度清单上，已回退为按性质分配。</p>
+
+<p><strong>结果：384 通过、1 跳过。</strong>同一批 6 份简历重跑，何思远从淘汰变通过，冯乐从淘汰转待复核。</p>
+
+<h3>3. 阶段 C：路线 2，上线就绪</h3>
+
+<p>目标是让「主管该发给谁」不再依赖 HR 手抄 open_id。</p>
+
+<table>
+  <thead>
+    <tr><th style="width:22%">改动</th><th style="width:78%">说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>迁移 0005</td><td>主管表加部门标识、绑定号、群号三个字段，回填部门标识为部门名，飞书号字段放开非空，建唯一索引</td></tr>
+    <tr><td>同步换键</td><td>配置同步改按部门标识匹配，配置里重复或清空飞书号都有明确处理与告警</td></tr>
+    <tr><td>自助绑定</td><td>群里说「绑定产品部」即认领，写入绑定号与群号，同步职位表快照，并抄送 HR</td></tr>
+    <tr><td>自助解绑</td><td>「解绑产品部」仅 HR 本人可执行，非 HR 返回拒绝</td></tr>
+    <tr><td>发送目标</td><td>发送前按部门查绑定号（绑定优先、配置兜底），不再信同步快照</td></tr>
+    <tr><td>未绑定告警</td><td>私聊模式下主管没绑号时记事件并私聊 HR，不再静默失败</td></tr>
+  </tbody>
+</table>
+
+<p>边界处理：抢已绑定的部门返回「已被占用」；一个号绑第二个部门返回「一个号只能管一个部门」；不说部门时提示只列还空着的部门。</p>
+
+<p><strong>结果：394 通过、0 失败。</strong>联调中自己发现并修掉 6 个问题，最典型的一个是：三条回绝话术都让 HR「说一句解绑某部门」，但这个指令根本没有实现——指引指向不存在的功能。补上解绑后才闭环。</p>
+
+<h2 id="section-3-5">3.5　批次五：同义词，匹配层放宽、抽取层不动</h2>
+
+<p>前三阶段都没碰同义词，本轮单独做。核心设计是<strong>只放宽比较，不改抽取</strong>：数据库里存的仍是简历原文（「北邮」「NLP」），只在判断是否达标的一瞬间把两边翻译成同一个规范名。原因是如果让大模型在抽取阶段补同义词，候选人技能字段里会出现简历原文没有的词，主管点开证据链会对不上。</p>
+
+<table>
+  <thead>
+    <tr><th style="width:16%">层</th><th style="width:40%">做法</th><th style="width:44%">例子</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>L1 字符归一</td><td>全角转半角、大小写统一、空白压缩</td><td>全角的 JAVA 与半角 Java 视为同一写法</td></tr>
+    <tr><td>L2 别名词典</td><td>新增 <code>config/aliases.yaml</code>，73 个规范名、301 条写法</td><td>北邮 = 北京邮电大学；K8s = Kubernetes</td></tr>
+    <tr><td>L3 兜底</td><td>已有的「待人工复核」</td><td>表里没写的关系仍有第二次机会</td></tr>
+  </tbody>
+</table>
+
+<p><strong>真正的难点是加了之后不误伤。</strong>三处都已写测试：</p>
+
+<ol>
+  <li>「东北大学」含「北大」两字，直接子串判断会把东北大学判成北大毕业；「华中科技大学」简称「华中大」，又含「中大」。院校组必须卡词边界。</li>
+  <li>「CSS3」含 cs、「JSON」含 js、「HTML5」含 ml。3 个字母以内的英文缩写一律卡边界。</li>
+  <li>反方向的错误：第一版把「中文不超过 2 字就卡边界」当通用规则，筛选测试立刻挂 2 条——中文句子没有空格，「主导订单服务重构」里的「重构」两侧是「务」和「，」，正确命中被丢掉。改为按组区分。</li>
+</ol>
+
+<p>还发现一个被低估的收益：<strong>清单自己重复写了同义项</strong>。算法岗清单 9 项里「NLP」与「自然语言处理」、「大模型」与「LLM」各是一对，真实要求只有 7 个，按 9 算等于凭空扣两档分。现在先按规范名去重再算分母。</p>
+
+<p><strong>结果：412 通过、0 失败。</strong></p>
+
+<h1 id="section-4">四、关键数据</h1>
+
+<p>以下三组数据是本次改动的量化依据：第一组说明误杀是否真的修好了，第二组说明改动的影响范围是否可控，第三组说明回归是否守住。</p>
+
+<h2 id="section-4-1">4.1　六份简历的分数变化</h2>
+
+<p>同一批 6 份简历，改动前（批次三验收时）与路线 1 完成后对比：</p>
+
+<table>
+  <thead>
+    <tr><th style="width:14%">候选人</th><th style="width:22%">改动前</th><th style="width:36%">路线 1 后</th><th style="width:28%">说明</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>何思远</td><td>淘汰 52.54</td><td>通过 77.19（规则 69.2 / 语义 92）</td><td>误杀修复</td></tr>
+    <tr><td>林浩然</td><td>75.50</td><td>82.17</td><td>通过</td></tr>
+    <tr><td>唐悦</td><td>75.40</td><td>87.08</td><td>通过</td></tr>
+    <tr><td>苏雨桐</td><td>70.50</td><td>84.50</td><td>通过</td></tr>
+    <tr><td>郑一诺</td><td>淘汰 27.17</td><td>淘汰 28.02（语义 30）</td><td>规则与模型判断一致</td></tr>
+    <tr><td>冯乐</td><td>淘汰 29.84</td><td>待复核 49.38（规则 46.5 / 语义 58）</td><td>规则与模型相反，交人看</td></tr>
+  </tbody>
+</table>
+
+<p class="note">闭环统计：6 份收入、4 通过、1 淘汰、1 待复核。市场岗当轮 0 人通过、1 人待复核，系统仍然发出了消息与压缩包，文案为「通过 0 份……另有 1 人硬性条件存疑、已转人工复核」。HR 日报同步为「今天收到 6 份简历，通过 4 份、未通过 1 份。另有 1 份硬性条件存疑，已转人工复核。」</p>
+
+<h2 id="section-4-2">4.2　别名表开关对照</h2>
+
+<p>只比规则分（语义分受模型波动影响，不参与对照）：</p>
+
+<table>
+  <thead>
+    <tr><th style="width:28%">候选人</th><th style="width:22%">关闭别名表</th><th style="width:22%">开启别名表</th><th style="width:28%">差值</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>何思远</td><td>69.21</td><td>77.14</td><td>+7.93</td></tr>
+    <tr><td>林浩然</td><td>75.50</td><td>75.50</td><td class="num">0</td></tr>
+    <tr><td>郑一诺</td><td>27.17</td><td>27.17</td><td class="num">0</td></tr>
+    <tr><td>冯乐</td><td>46.51</td><td>46.51</td><td class="num">0</td></tr>
+    <tr><td>唐悦</td><td>86.11</td><td>86.11</td><td class="num">0</td></tr>
+    <tr><td>苏雨桐</td><td>83.00</td><td>83.00</td><td class="num">0</td></tr>
+  </tbody>
+</table>
+
+<p>「关闭」这一列与路线 1 的分数完全一致，说明别名表缺失时行为一点没变；只有何思远变，说明改动没有顺手改坏别人。</p>
+
+<p>另做一份全用缩写写的构造简历（院校填「北邮」、技能填 K8s / JS / NLP，清单写全称）：关闭别名表得 0 分（阈值 60，直接淘汰），开启别名表得 100 分。</p>
+
+<h2 id="section-4-3">4.3　用例数演进</h2>
+
+<table>
+  <thead>
+    <tr><th style="width:38%">节点</th><th style="width:22%">用例数</th><th style="width:40%">结果</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>批次三结束</td><td class="num">375</td><td>375 通过 / 1 跳过</td></tr>
+    <tr><td>阶段 A 止血</td><td class="num">379</td><td>379 通过 / 1 跳过</td></tr>
+    <tr><td>阶段 B 路线 1</td><td class="num">384</td><td>384 通过 / 1 跳过</td></tr>
+    <tr><td>阶段 C 路线 2</td><td class="num">394</td><td>394 通过 / 0 失败</td></tr>
+    <tr><td>批次五同义词</td><td class="num">412</td><td>412 通过 / 0 失败</td></tr>
+  </tbody>
+</table>
+
+<p>前三阶段的用例一条没改、一条没挂，说明同义词改动是纯扩展。</p>
+
+<h1 id="section-5">五、改动文件清单</h1>
+
+<p>清单按「新增」与「修改」分列。修改项只写主要改动，逐行细节见版本库差异。</p>
+
+<h2 id="section-5-1">5.1　新增文件</h2>
+
+<table>
+  <thead>
+    <tr><th style="width:40%">文件</th><th style="width:60%">作用</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>service/normalize.py</code></td><td>文本归一化与别名索引，含词边界判定、别名冲突检测</td></tr>
+    <tr><td><code>config/aliases.yaml</code></td><td>别名词典，73 个规范名、301 条写法，分院校、专业、技能三组</td></tr>
+    <tr><td><code>migrations/versions/0005_supervisor_binding.py</code></td><td>主管表加部门标识、绑定号、群号</td></tr>
+    <tr><td><code>tests/test_supervisor_binding.py</code></td><td>主管自助绑定与解绑，7 条</td></tr>
+    <tr><td><code>tests/test_synonyms.py</code></td><td>同义词命中与误命中，18 条</td></tr>
+  </tbody>
+</table>
+
+<h2 id="section-5-2">5.2　修改文件</h2>
+
+<table>
+  <thead>
+    <tr><th style="width:14%">模块</th><th style="width:34%">文件</th><th style="width:52%">主要改动</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>打分</td><td>筛选服务</td><td>新增等价与硬性组合算子、别名索引接入、清单去重、待复核判定</td></tr>
+    <tr><td>打分</td><td>筛选结果结构</td><td>新增待复核标记与复核原因</td></tr>
+    <tr><td>配置</td><td>配置结构定义</td><td>算子枚举扩展；主管配置加部门标识，飞书号默认空</td></tr>
+    <tr><td>配置</td><td>岗位配置</td><td>16 处算子按清单性质重新分配</td></tr>
+    <tr><td>配置</td><td>运行时设置</td><td>影子模式默认关闭；新增别名词典路径</td></tr>
+    <tr><td>对话</td><td>反馈处理</td><td>排期幂等、陌生人回执、自助绑定、自助解绑、待复核可排期</td></tr>
+    <tr><td>通知</td><td>通知服务</td><td>发送目标按部门解析、未绑定告警、待复核段落与子目录</td></tr>
+    <tr><td>通知</td><td>三个消息模板</td><td>派发与排期文案分三路</td></tr>
+    <tr><td>数据</td><td>主管模型</td><td>有效飞书号（绑定优先）、是否已绑定</td></tr>
+    <tr><td>数据</td><td>候选人模型</td><td>新增「待人工复核」状态</td></tr>
+    <tr><td>数据</td><td>职位仓储</td><td>按部门标识同步、飞书号冲突处理</td></tr>
+    <tr><td>编排</td><td>闭环编排与报表</td><td>待复核计数与阶段映射</td></tr>
+    <tr><td>脚本</td><td>飞书速览脚本</td><td>时间戳本地化、未回话分支</td></tr>
+    <tr><td>测试</td><td>6 个测试文件</td><td>新增 37 条，改写 2 条旧契约</td></tr>
+  </tbody>
+</table>
+
+<p class="note">已跟踪文件的净改动为 32 个文件、2017 行新增、160 行删减。</p>
+
+<h1 id="section-6">六、遗留问题与风险</h1>
+
+<p>遗留项分两类：一类是本次改动带来的新约束（已知代价），一类是此前就存在、本轮未处理的问题。</p>
+
+<h2>6.1　已修但需知晓的行为变化</h2>
+
+<ol>
+  <li><strong>硬失败也调模型。</strong>单轮 6 份简历的模型调用从 4 次增到 6 次，端到端延迟从 84 秒增到 101 秒。换来的是「模型怎么看这个人」有记录可查。</li>
+  <li><strong>边缘候选人排序随模型波动。</strong>55 到 65 分区间的先后顺序不稳定，属语义分参与判定的固有代价。</li>
+</ol>
+
+<h2>6.2　未修</h2>
+
+<table>
+  <thead>
+    <tr><th style="width:42%">问题</th><th style="width:58%">影响</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>邮件正文 0 人通过时那一行是空的</td><td>只是观感问题，不影响投递</td></tr>
+    <tr><td>主管私聊投递未实测</td><td>目标已逐岗位核对正确，但真发私聊一直没跑（当前配置为群推送）</td></tr>
+    <tr><td>主管群号字段只落库、未使用</td><td>目前仅存档，发群仍读全局群号</td></tr>
+    <tr><td>排期无冲突检测</td><td>同一部门同一天同一时间可排两位候选人，系统不提醒</td></tr>
+    <tr><td>候选人邮箱与手机号无唯一索引</td><td>同一人两封邮件同轮到达可能产生两条记录</td></tr>
+    <tr><td>简历文本截断 5 万字符</td><td>超长简历的语义分只看前 5 万字</td></tr>
+    <tr><td>别名词典需持续维护</td><td>表里没写的关系仍不命中，靠待复核兜底</td></tr>
+    <tr><td>改动未提交版本库</td><td>41 个文件仍在工作区</td></tr>
+  </tbody>
+</table>
+
+<p><strong>已知边界（非缺陷）。</strong>本项目定位是群里的机器人，因此不做：候选人自助改期、发拒信、面试结果与录用回填、固定次数重试退避（避免给候选人连发邮件）。</p>
+
+<h1 id="section-7">七、后续建议</h1>
+
+<ol>
+  <li><strong>提交代码。</strong>建议按三阶段拆成三个提交（止血、路线 1、路线 2）加一个同义词提交，便于回溯。</li>
+  <li><strong>补一次私聊投递实测。</strong>把推送目标切成个人模式，真发一轮，确认主管能收到。</li>
+  <li><strong>上线后观察一批真实简历，再调岗位权重。</strong>当前权重是在 6 份样本上定的，样本量不足。</li>
+  <li><strong>让业务方持续补别名词典。</strong>加词只需改一行，改动下一轮生效，不需要重启。</li>
+</ol>
+
+<p class="note">文档生成时间：2026-11-14。来源：改动记录当日五段记载、四份阶段报告、工作区版本库变更统计。</p>
+
+</section>
+
+</body>
+</html>

@@ -126,6 +126,9 @@ class PackageDispatchResult(BaseModel):
     received_count: int
     passed_count: int
     candidate_names: list[str] = Field(default_factory=list)
+    #: 硬性条件存疑、已转人工复核的人数（不计入 passed_count）
+    review_count: int = 0
+    review_names: list[str] = Field(default_factory=list)
     package_path: str = ""
     feishu_message_id: str = ""
     email_message_id: str = ""
@@ -140,6 +143,8 @@ class RunCycleResponse(BaseModel):
     parsed: int
     screened_passed: int
     screened_rejected: int
+    #: 硬性条件存疑、转人工复核的人数（2026-11-14 新增，老客户端忽略即可）
+    needs_review: int = 0
     duplicates: int
     packages: list[PackageDispatchResult] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

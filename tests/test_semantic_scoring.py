@@ -107,7 +107,12 @@ async def _candidate(session, position, *, degree: str = "本科") -> Candidate:
     return candidate
 
 
-async def test_hard_failed_candidate_skips_llm(container, session, settings) -> None:
+async def test_hard_failed_candidate_still_gets_llm_opinion(container, session, settings) -> None:
+    """硬性条件没过也要问一次模型 —— 留痕，且高分时转人工复核。
+
+    2026-11-14 之前这里是「硬条件不过就跳过模型」：省一次调用，代价是判错时
+    库里只剩一句「硬性条件未通过」，没有任何东西能回答「模型怎么看这个人」。
+    """
     position = await PositionRepository(session).get_by_code("backend_senior")
     stub = _StubLLM(95)
     service = ScreeningService(session, llm=stub, company_name="测试公司", settings=settings)
@@ -116,9 +121,10 @@ async def test_hard_failed_candidate_skips_llm(container, session, settings) -> 
     result = await service.screen_candidate(candidate, position)
 
     assert result.passed is False
-    assert stub.calls == 0, "硬条件不过不该调用大模型"
-    assert result.semantic_score is None
-    assert "跳过语义分" in result.semantic_note
+    assert stub.calls == 1, "硬条件不过也要留一句模型的意见"
+    assert result.semantic_score == 95
+    # 模型给 95 分（≥ 阈值）而规则判死：两边相反，转人工复核而不是直接淘汰
+    assert result.needs_review is True
 
 
 async def test_shadow_mode_does_not_change_verdict(container, session, settings) -> None:

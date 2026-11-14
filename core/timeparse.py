@@ -58,6 +58,16 @@ _NEXT_MONTH_DAY_RE = re.compile(
     r"下个?月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*[日号]"
 )
 _WEEK_RE = re.compile(r"(上上|下下|上|下|本|这)?\s*(?:周|星期|礼拜)\s*([一二三四五六日天1-7])")
+
+#: 只有「日」没有「月」：「26 号」= 本月 26 日，已过就顺到次月。
+#: 2026-11-14 全流程演练实测：主管回「同意，就按他说的 26 号上午 10 点」，
+#: 因为句子里没有「月」，``_parse_date`` 一路不命中直接返回 None，
+#: 只剩「上午 10 点」被当成**今天 10 点**；当天已过 → 顺延到明天，
+#: 候选人收到的是 11 月 15 日，主管说的 26 号凭空消失。
+#: 后面排除「3 号楼 / 12 号会议室」这类地点，避免把房间号当日期。
+_DAY_ONLY_RE = re.compile(
+    r"(?<!\d)(\d{1,2}|[一二三四五六七八九十]{1,3})\s*[日号](?!\s*(?:楼|房|桌|厅|会议室|入口|门))"
+)
 _TIME_RE = re.compile(
     r"(凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上|晚)?\s*"
     r"([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})\s*"
@@ -167,6 +177,27 @@ def _parse_date(text: str, now: datetime) -> date | None:
     for keyword, offset in _RELATIVE_DAYS.items():
         if keyword in text:
             return now.date() + timedelta(days=offset)
+
+    # 只有「日」的表达（「26 号」）：先用本月，过了就顺到次月。
+    # 放在相对日之后、周几之前：语料里「下周」「明天」更明确，优先级应更高。
+    match = _DAY_ONLY_RE.search(text)
+    if match:
+        day = cn_to_int(match.group(1))
+        if day is None or not 1 <= day <= 31:
+            return None
+        try:
+            candidate = now.date().replace(day=day)
+        except ValueError:
+            # 本月没有这一天（11 月说「31 号」）→ 直接看次月，而不是放弃日期
+            candidate = None
+        if candidate is not None and candidate >= now.date():
+            return candidate
+        first_of_next_month = (now.date().replace(day=1) + timedelta(days=32)).replace(day=1)
+        try:
+            return first_of_next_month.replace(day=day)
+        except ValueError:
+            # 次月也没有这一天：不猜，交给调用方追问
+            return None
 
     match = _WEEK_RE.search(text)
     if match:

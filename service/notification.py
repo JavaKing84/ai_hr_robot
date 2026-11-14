@@ -13,6 +13,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterable, Sequence
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
@@ -30,6 +31,7 @@ from model.email_thread import EmailThread, ThreadKind
 from model.event import Actor
 from model.message import Channel, Direction, Message
 from model.position import Position
+from model.supervisor import Supervisor
 from repository.candidate import CandidateRepository
 from repository.email_thread import EmailThreadRepository
 from repository.event import EventRepository
@@ -90,18 +92,35 @@ class NotificationService:
         results: list[PackageDispatchResult] = []
         candidates = await self.candidates.list_by_cycle(cycle_id)
         passed = [c for c in candidates if c.status == CandidateStatus.SCREENED_PASSED]
+        # 硬性条件存疑、已被判「待人工复核」的人：不占通过名额，但必须让主管看见，
+        # 否则等于系统替他做了「淘汰」这个决定，而他连有这号人都不知道。
+        review = [c for c in candidates if c.status == CandidateStatus.NEEDS_REVIEW]
         by_position: dict[int, list[Candidate]] = {}
         for candidate in passed:
             if candidate.position_id:
                 by_position.setdefault(candidate.position_id, []).append(candidate)
+        review_by_position: dict[int, list[Candidate]] = {}
+        for candidate in review:
+            if candidate.position_id:
+                review_by_position.setdefault(candidate.position_id, []).append(candidate)
+        # 某岗位「一个通过的都没有、只有待复核」时也要发一条：
+        # 否则那个人连出现在主管眼前的机会都没有，等于换个理由淘汰。
+        position_ids = list(dict.fromkeys([*by_position.keys(), *review_by_position.keys()]))
 
-        for position_id, group in by_position.items():
+        for position_id in position_ids:
+            group = by_position.get(position_id, [])
             position = await self.session.get(Position, position_id)
             if position is None:
                 continue
             received_count = len([c for c in candidates if c.position_id == position_id])
             try:
-                result = await self._dispatch_position(cycle_id, position, group, received_count)
+                result = await self._dispatch_position(
+                    cycle_id,
+                    position,
+                    group,
+                    received_count,
+                    review=review_by_position.get(position_id, []),
+                )
             except Exception as exc:  # noqa: BLE001 - 单职位失败不影响其他部门
                 logger.exception("dispatch.failed", extra=log_extra(cycle_id=cycle_id, position=position.code))
                 result = PackageDispatchResult(
@@ -110,6 +129,7 @@ class NotificationService:
                     supervisor=position.supervisor_name,
                     received_count=received_count,
                     passed_count=len(group),
+                    review_count=len(review_by_position.get(position_id, [])),
                     ok=False,
                     error=str(exc),
                 )
@@ -122,8 +142,16 @@ class NotificationService:
         position: Position,
         candidates: Sequence[Candidate],
         received_count: int,
+        *,
+        review: Sequence[Candidate] = (),
     ) -> PackageDispatchResult:
-        package_path, package_name = self._build_package(cycle_id, position, candidates, received_count)
+        # 真正发到哪个号：主管自己绑定过的优先，配置里预置的兜底。
+        # 不能直接信 position.supervisor_open_id——那一列是同步时的快照，
+        # 主管刚刚在群里绑定完，这里就该发到新号上。
+        target_open_id = await self._target_open_id(position)
+        package_path, package_name = self._build_package(
+            cycle_id, position, candidates, received_count, review=review
+        )
 
         roster = [
             {
@@ -136,6 +164,14 @@ class NotificationService:
             }
             for c in candidates
         ]
+        review_roster = [
+            {
+                "name": c.name or "未命名",
+                "dimension": _review_dimension(c),
+                "reason": _review_reason(c),
+            }
+            for c in review
+        ]
         summary_text = self.render(
             "feishu_dispatch.md",
             supervisor_title=position.supervisor_title or position.supervisor_name,
@@ -145,31 +181,65 @@ class NotificationService:
             package_name=package_name,
             candidates=roster,
             company_name=self.company.name,
+            # 文案必须跟「实际投递情况」一致：`MAIL_MODE=mock` 时一封邮件都没发出去，
+            # 却写「已发您邮箱」，主管去邮箱找不到，只会以为系统坏了。
+            mail_live=self.settings.mail_live,
+            feishu_live=self.settings.feishu_live,
+            review=review_roster,
         )
 
-        feishu_text = await self.feishu.push_text(position.supervisor_open_id, summary_text)
-        await self._record_feishu_out(
-            recipient=self._feishu_recipient(position.supervisor_open_id),
-            body=summary_text,
-            message_id=feishu_text.message_id,
-            ok=feishu_text.ok,
-            error=feishu_text.error,
-            position_id=position.id,
-            parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
-        )
-
-        file_result = await self.feishu.push_file(
-            position.supervisor_open_id, package_path, file_name=package_name
-        )
-        await self._record_feishu_out(
-            recipient=self._feishu_recipient(position.supervisor_open_id),
-            body=f"[简历压缩包] {package_name}",
-            message_id=file_result.message_id,
-            ok=file_result.ok,
-            error=file_result.error,
-            position_id=position.id,
-            parsed={"kind": "resume_package_file", "path": str(package_path)},
-        )
+        if not target_open_id and not self.settings.feishu_group_push:
+            # 群推送模式下 open_id 只是「发给谁」的备注，没有也能发到群里；
+            # 私聊模式没有 open_id 就真的发不出去——这时候必须说清楚、通知 HR，
+            # 而不是让一次 HTTP 400 沉在日志里。
+            error = f"{position.department}主管还没绑定飞书账号，简历包没能发给他"
+            logger.warning(
+                "dispatch.supervisor_unbound",
+                extra=log_extra(position=position.code, department=position.department),
+            )
+            await self.events.record(
+                "dispatch.supervisor_unbound",
+                actor=Actor.SYSTEM,
+                object_type="position",
+                object_id=position.id,
+                detail={"department": position.department, "position_code": position.code},
+                note=error,
+            )
+            await self._alert_unbound_supervisor(position)
+            feishu_text = SimpleNamespace(ok=False, message_id="", error=error)
+            file_result = SimpleNamespace(ok=False, message_id="", error=error)
+            await self._record_feishu_out(
+                recipient=self._feishu_recipient(target_open_id),
+                body=summary_text,
+                message_id="",
+                ok=False,
+                error=error,
+                position_id=position.id,
+                parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
+            )
+        else:
+            feishu_text = await self.feishu.push_text(target_open_id, summary_text)
+            await self._record_feishu_out(
+                recipient=self._feishu_recipient(target_open_id),
+                body=summary_text,
+                message_id=feishu_text.message_id,
+                ok=feishu_text.ok,
+                error=feishu_text.error,
+                position_id=position.id,
+                parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
+            )
+            file_result = await self.feishu.push_file(
+                target_open_id, package_path, file_name=package_name
+            )
+            await self._record_feishu_out(
+                recipient=self._feishu_recipient(target_open_id),
+                body=f"[简历压缩包] {package_name}",
+                message_id=file_result.message_id,
+                ok=file_result.ok,
+                error=file_result.error,
+                position_id=position.id,
+                parsed={"kind": "resume_package_file", "path": str(package_path)},
+            )
 
         email_result = await self._send_supervisor_email(position, candidates, package_path, package_name, received_count)
 
@@ -223,12 +293,52 @@ class NotificationService:
             received_count=received_count,
             passed_count=len(candidates),
             candidate_names=[c.name for c in candidates],
+            review_count=len(review),
+            review_names=[c.name for c in review if c.name],
             package_path=str(package_path),
             feishu_message_id=feishu_text.message_id,
             email_message_id=email_result.message_id,
             ok=delivered,
-            error="; ".join(filter(None, [feishu_text.error, file_result.error, email_result.detail])),
+            error="; ".join(
+                dict.fromkeys(
+                    part for part in (feishu_text.error, file_result.error, email_result.detail) if part
+                )
+            ),
         )
+
+    async def _target_open_id(self, position: Position) -> str:
+        """这个岗位该把消息发到哪个 open_id。
+
+        顺序：主管自助绑定的号 → 配置里预置的号（同步时已写进 position 快照）。
+        直接读 ``position.supervisor_open_id`` 是不够的：那一列是**同步时的快照**，
+        主管刚在群里绑完，下一次同步之前它还是旧的（甚至是空的）。
+        """
+        code = (position.department or "").strip()
+        if code:
+            row = await self.session.execute(
+                select(Supervisor).where(Supervisor.code == code)
+            )
+            supervisor = row.scalars().first()
+            if supervisor is not None and supervisor.effective_open_id:
+                return supervisor.effective_open_id
+        return (position.supervisor_open_id or "").strip()
+
+    async def _alert_unbound_supervisor(self, position: Position) -> None:
+        """主管没绑号导致发不出去时，第一时间告诉 HR 该找谁。
+
+        不说的话，症状是「HR 看到机器人说今天收到 6 份，主管却什么都没收到」——
+        两边都以为对方的问题。
+        """
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not hr_open_id:
+            return
+        text = (
+            f"「{position.department}」的主管（{position.supervisor_name or '负责人'}）"
+            f"还没绑定飞书账号，{position.title} 的简历包没法发到他的飞书。\n"
+            "邮箱副本仍会照常发一份；让他在群里回一句"
+            f"「绑定{position.department}」，绑完下一轮就直接发飞书了。"
+        )
+        await self.notify_supervisor(hr_open_id, text, kind="supervisor_unbound")
 
     def _build_package(
         self,
@@ -236,8 +346,14 @@ class NotificationService:
         position: Position,
         candidates: Sequence[Candidate],
         received_count: int,
+        *,
+        review: Sequence[Candidate] = (),
     ) -> tuple[Path, str]:
-        """把该职位的简历打成 zip（含一份 summary.md），文件名体现部门与职位。"""
+        """把该职位的简历打成 zip（含一份 summary.md），文件名体现部门与职位。
+
+        「待复核」的简历放在 zip 内的 ``待复核/`` 子目录：主管要判断系统是不是判错，
+        必须能读到原件；放在同一层又会和「已通过」混在一起，容易被误当成推荐名单。
+        """
         package_dir = self.settings.packages_dir / str(cycle_id)
         package_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d%H%M")
@@ -273,6 +389,15 @@ class NotificationService:
                 }
                 for c in candidates
             ],
+            review=[
+                {
+                    "name": c.name,
+                    "score": round(c.score or 0, 1),
+                    "dimension": _review_dimension(c),
+                    "reason": _review_reason(c),
+                }
+                for c in review
+            ],
         )
 
         with zipfile.ZipFile(package_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -281,6 +406,11 @@ class NotificationService:
                 resume_path = resolve_resume_path(candidate.resume_path)
                 if resume_path and resume_path.exists():
                     arcname = f"{index:02d}-{candidate.name or '候选人'}-{resume_path.name}"
+                    archive.write(resume_path, arcname=arcname)
+            for index, candidate in enumerate(review, start=1):
+                resume_path = resolve_resume_path(candidate.resume_path)
+                if resume_path and resume_path.exists():
+                    arcname = f"待复核/{index:02d}-{candidate.name or '候选人'}-{resume_path.name}"
                     archive.write(resume_path, arcname=arcname)
         logger.info(
             "package.built",
@@ -379,6 +509,21 @@ class NotificationService:
         """
         if not candidate.email:
             return NoticeResult(ok=False, detail="候选人缺邮箱，无法发送面试通知")
+
+        # 同一人、同一个时间再排一次 = 主管在重复确认，不该再发一封一模一样的通知。
+        # 2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封邮件。
+        # 判据是「状态已到过通知阶段」+「时间完全一致」；时间真变了（改期）照常发。
+        if (
+            not message_id
+            and candidate.status
+            in (CandidateStatus.INTERVIEW_NOTIFIED, CandidateStatus.INTERVIEW_PENDING_CONFIRM)
+            and candidate.interview_time == interview_time
+        ):
+            logger.info(
+                "interview.notice.unchanged_skipped",
+                extra=log_extra(candidate_id=candidate.id, interview_time=interview_time.isoformat()),
+            )
+            return NoticeResult(ok=True, detail="时间与上次一致，未重复发送")
 
         when = format_interview_time(interview_time, self.settings.timezone)
         place = location or self.mailbox_config.interview_location or "地点待定"
@@ -1135,6 +1280,7 @@ class NotificationService:
         items: Sequence[dict[str, object]],
         location: str,
         draft_mode: bool = False,
+        pending_count: int = 0,
         failed: Sequence[dict[str, str]] = (),
     ) -> NoticeResult:
         """一条消息说清「安排了谁、各自什么时间、在哪里」。
@@ -1152,6 +1298,10 @@ class NotificationService:
             items=list(items),
             location=location,
             draft_mode=draft_mode,
+            pending_count=pending_count,
+            # 演练模式（MAIL_MODE=mock）不能写「已发到候选人邮箱」，
+            # 也不能写「只存草稿」——那是审批闸门的事，两件事必须分开说。
+            mail_live=self.settings.mail_live,
             failed=list(failed),
             failed_count=len(failed),
         )
@@ -1304,6 +1454,35 @@ def _deep_fields(candidate: Candidate) -> dict[str, str]:
         "risks": "、".join(deep.get("risks") or []),
         "interview_focus": "、".join(deep.get("interview_focus") or []),
     }
+
+
+def _review_dimension(candidate: Candidate) -> str:
+    """「待复核」那一行里，先说清是哪一条硬性条件把他拦下的。"""
+    detail = candidate.score_detail or {}
+    failed = detail.get("hard_failed") or candidate.hard_failed or []
+    if isinstance(failed, str):
+        failed = [failed]
+    if failed:
+        return str(failed[0])[:40]
+    return "硬性条件存疑"
+
+
+def _review_reason(candidate: Candidate) -> str:
+    """为什么他值得人看一眼：规则判不合格，但语义分给了多少。"""
+    detail = candidate.score_detail or {}
+    semantic = detail.get("semantic_score")
+    threshold = detail.get("threshold")
+    parts: list[str] = []
+    if semantic is not None:
+        parts.append(f"AI 语义分 {float(semantic):.0f}")
+        if threshold:
+            parts.append(f"（阈值 {float(threshold):.0f}，判断相反）")
+    note = detail.get("semantic_note") or ""
+    if note:
+        parts.append(f"；{note[:60]}")
+    if not parts:
+        return "规则判不合格，建议人工确认"
+    return "".join(parts)
 
 
 def markdown_to_html(text: str) -> str:

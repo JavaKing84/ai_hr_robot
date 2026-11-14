@@ -54,7 +54,7 @@ departments:
         value: 3
         label: 3 年以上后端开发经验
       - field: major
-        operator: contains_any
+        operator: any_of
         value:
         - 计算机
         - 软件
@@ -121,7 +121,7 @@ departments:
         value: 硕士
         label: 硕士及以上学历
       - field: school
-        operator: contains_any
+        operator: any_of
         value:
         - 清华大学
         - 北京大学
@@ -165,7 +165,7 @@ departments:
         - 召回
         label: 项目与研究成果
       - field: major
-        operator: contains_any
+        operator: any_of
         weight: 20
         value:
         - 人工智能
@@ -227,7 +227,7 @@ departments:
         - 自动化测试
         label: 项目经验相关度
       - field: major
-        operator: contains_any
+        operator: any_of
         weight: 15
         value:
         - 计算机
@@ -300,7 +300,7 @@ departments:
         - 中台
         label: 项目经历相关度
       - field: major
-        operator: contains_any
+        operator: any_of
         weight: 15
         value:
         - 市场
@@ -375,7 +375,7 @@ departments:
         - 拉新
         label: 成果量化程度
       - field: major
-        operator: contains_any
+        operator: any_of
         weight: 20
         value:
         - 市场

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Iterable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from client.llm import LLMClient
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from core.logging import get_logger, log_extra
 from model.candidate import Candidate, CandidateStatus
 from model.event import Actor
@@ -22,6 +23,7 @@ from repository.candidate import CandidateRepository
 from repository.event import EventRepository
 from schema.config import HardCondition, ScreeningConfig, WeightedCriterion
 from schema.screening import CriterionHit, HardConditionResult, ScreeningResult
+from service.normalize import AliasIndex, canonical_value, load_alias_index, normalize_text
 
 logger = get_logger(__name__)
 
@@ -64,8 +66,33 @@ def _as_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def _normalize(text: Any) -> str:
-    return str(text or "").strip().lower()
+#: 别名表缓存 ``(路径, mtime, 索引)``。改了 ``config/aliases.yaml`` 下一轮自动生效。
+#: 缓存按 mtime 失效而不是只在启动时读一次——HR 加一个同义词不该要重启服务。
+_ALIAS_CACHE: tuple[str, float, AliasIndex] | None = None
+
+
+def _alias_index() -> AliasIndex:
+    """当前生效的别名表。文件缺失/不可读 → 空索引，匹配行为与引入本功能前逐字节一致。"""
+    global _ALIAS_CACHE
+    try:
+        settings = get_settings()
+        path = Path(settings.alias_path)
+        mtime = path.stat().st_mtime
+    except (OSError, AttributeError):
+        return AliasIndex()
+    cached = _ALIAS_CACHE
+    if cached is not None and cached[0] == str(path) and cached[1] == mtime:
+        return cached[2]
+    index = load_alias_index(path)
+    _ALIAS_CACHE = (str(path), mtime, index)
+    return index
+
+
+def refresh_alias_index() -> AliasIndex:
+    """强制丢掉缓存重读（测试与运维脚本用）。"""
+    global _ALIAS_CACHE
+    _ALIAS_CACHE = None
+    return _alias_index()
 
 
 def _actual(source: Candidate | dict[str, Any], field: str) -> Any:
@@ -81,8 +108,20 @@ def _compare_numbers(left: Any, right: Any) -> bool | None:
         return None
 
 
-def _check_operator(operator: str, actual: Any, expected: Any, field: str) -> tuple[bool, float, list[str], list[str]]:
-    """返回 (是否通过, 命中比例, 命中项, 未命中项)。"""
+def _check_operator(
+    operator: str,
+    actual: Any,
+    expected: Any,
+    field: str,
+    *,
+    index: AliasIndex | None = None,
+) -> tuple[bool, float, list[str], list[str]]:
+    """返回 (是否通过, 命中比例, 命中项, 未命中项)。
+
+    ``index`` 是别名表。不传则用当前生效的那份；传空索引 = 不做同义扩展。
+    """
+    aliases = index if index is not None else _alias_index()
+
     if operator == "exists":
         wanted = bool(expected) if expected is not None else True
         truthy = bool(actual) and (not isinstance(actual, str) or actual.strip() != "")
@@ -102,14 +141,14 @@ def _check_operator(operator: str, actual: Any, expected: Any, field: str) -> tu
         return ok, 1.0 if ok else 0.0, [], []
 
     if operator in {"eq", "ne"}:
-        ok = _normalize(actual) == _normalize(expected)
+        ok = aliases.canonical(actual) == aliases.canonical(expected)
         if operator == "ne":
             ok = not ok
         return ok, 1.0 if ok else 0.0, [], []
 
     if operator in {"in", "not_in"}:
-        options = [_normalize(item) for item in _as_list(expected)]
-        actuals = [_normalize(item) for item in _as_list(actual)]
+        options = {aliases.canonical(item) for item in _as_list(expected)}
+        actuals = [aliases.canonical(item) for item in _as_list(actual)]
         hit = any(item in options for item in actuals)
         ok = hit if operator == "in" else not hit
         matched = [item for item in actuals if item in options]
@@ -119,14 +158,31 @@ def _check_operator(operator: str, actual: Any, expected: Any, field: str) -> tu
     if not keywords:
         return False, 0.0, [], []
 
-    haystack = " ".join(_normalize(item) for item in _as_list(actual))
-    matched = [kw for kw in keywords if _normalize(kw) in haystack]
+    # 清单里可能同时写着「NLP」和「自然语言处理」——那是一个要求，不能算两项。
+    # 先归一到规范名去重再算比例，否则分母虚高、每个真实技能都被稀释。
+    unique: dict[str, str] = {}
+    for kw in keywords:
+        unique.setdefault(aliases.canonical(kw), kw)
+    keywords = list(unique.values())
+
+    # 简历侧也归一成规范名：写「北邮」的字段在这里变成「北京邮电大学」。
+    # 注意只改比较用的临时串，不回写 candidate——给主管看的证据仍是简历原话。
+    haystack = " ".join(canonical_value(aliases, item) for item in _as_list(actual))
+    matched = [kw for kw in keywords if aliases.matches(haystack, kw)]
     missed = [kw for kw in keywords if kw not in matched]
     ratio = len(matched) / len(keywords)
 
+    if operator == "all_of":
+        # 明确要求「全都要」：按完成比例给分，全部命中才算过
+        return len(matched) == len(keywords), ratio, matched, missed
+    if operator == "any_of":
+        # 「这些里任一条即可」：命中就是满分，不按命中个数打折。
+        # 关键词列表是 HR 写的同义/并列选项，不是一份必须集齐的清单。
+        return bool(matched), 1.0 if matched else 0.0, matched, missed
+
     if operator == "contains_all":
         return len(matched) == len(keywords), ratio, matched, missed
-    # contains_any（默认）
+    # contains_any（历史默认值，保留兼容：老配置不动也照原样打分）
     return bool(matched), ratio, matched, missed
 
 
@@ -138,13 +194,16 @@ def evaluate(
     semantic_applied: bool = True,
     semantic_note: str = "",
     deep_analysis: dict[str, Any] | None = None,
+    alias_index: AliasIndex | None = None,
 ) -> ScreeningResult:
     """纯函数：输入候选人字段 + 职位规则，输出筛选结论（不碰数据库，便于测试）。
 
     ``semantic_applied=False`` 时只把语义分记进结果、不参与总分（影子模式），
     这样同一批简历可以同时看到「规则判定」和「融合判定」两种结果。
     ``deep_analysis`` 只做展示与留痕，不参与判定（防止模型一句话改变录用结果）。
+    ``alias_index`` 是匹配用的同义词表；传空索引等于关掉同义扩展，用于 A/B 对照。
     """
+    aliases = alias_index if alias_index is not None else _alias_index()
     # 白名单：主测试简历等指定候选人跳过全部筛选（硬性条件/打分/阈值）直接通过
     name = str(_actual(source, "name") or "").strip()
     whitelist = {str(n).strip() for n in screening.always_pass_names if str(n).strip()}
@@ -181,7 +240,9 @@ def evaluate(
             hard_unknown.append(label)
             continue
 
-        passed, _, _, _ = _check_operator(condition.operator, actual, condition.value, condition.field)
+        passed, _, _, _ = _check_operator(
+            condition.operator, actual, condition.value, condition.field, index=aliases
+        )
         hard_results.append(
             HardConditionResult(
                 label=label,
@@ -205,7 +266,7 @@ def evaluate(
             # 白扣 15 分。分母同步缩小，等价于按其余项的平均水平折算。
             continue
         ok, ratio, matched, missed = _check_operator(
-            criterion.operator, actual, criterion.value, criterion.field
+            criterion.operator, actual, criterion.value, criterion.field, index=aliases
         )
         hits.append(
             CriterionHit(
@@ -234,8 +295,22 @@ def evaluate(
         applied = True
 
     passed = not hard_failed and final_score >= screening.threshold
+    # 规则判不合格、模型却给了及格以上的分：两边判断相反。
+    # 这种人不直接淘汰——硬性条件里也有任何一条「专业/院校关键词」，
+    # 字面不一致（简历写「北邮」、白名单写「北京邮电大学」）就够把人毙掉，
+    # 而模型看的是整份简历。转人工复核，让主管看原件决定。
+    needs_review = bool(hard_failed) and semantic_score is not None and semantic_score >= screening.threshold
+    review_reason = ""
+    if needs_review:
+        review_reason = (
+            "硬性条件未通过（" + "；".join(hard_failed) + "）"
+            f"，但模型给了 {semantic_score:.1f} 分（阈值 {screening.threshold:.0f}），"
+            "两边判断相反，已转人工复核"
+        )
     if hard_failed:
         reason = "硬性条件未通过：" + "；".join(hard_failed)
+        if needs_review:
+            reason += f"；模型语义分 {semantic_score:.1f} 高于阈值 {screening.threshold:.0f}，转人工复核"
     elif passed:
         reason = f"通过筛选（{final_score:.1f} 分 / 阈值 {screening.threshold:.0f}）"
         if applied:
@@ -267,6 +342,8 @@ def evaluate(
         semantic_score=semantic_score,
         semantic_applied=applied,
         semantic_note=semantic_note,
+        needs_review=needs_review,
+        review_reason=review_reason,
         deep_analysis=deep_analysis or {},
         reason=reason,
     )
@@ -448,18 +525,22 @@ class ScreeningService:
         # 第一步：只跑硬条件 + 规则分。纯本地计算，不花钱。
         pre = evaluate(candidate, screening)
 
-        # 第二步：硬条件都过了才值得调大模型（淘汰的人没必要花这一次调用）。
+        # 第二步：不管硬条件过没过，都问一次模型。
+        #
+        # 原来是「硬条件没过的直接跳过模型」——省一次调用，代价是硬条件判错时
+        # 一点痕迹都没有：库里的 score_detail 只写「硬性条件未通过」，
+        # 模型连一次调用都没发生，事后无法回答「它到底怎么看这个人」。
+        # 硬性条件本身就含关键词（专业、院校白名单），字面不一致是常态。
         semantic: float | None = None
         note = ""
         applied = False
         deep: dict[str, Any] = {}
-        if pre.hard_failed:
-            note = "硬性条件未通过，跳过语义分"
-        else:
-            semantic, note, deep = await self._semantic_score(candidate, position)
-            applied = semantic is not None and not self.semantic_shadow
-            if semantic is not None and self.semantic_shadow:
-                note = (note + " " if note else "") + "影子模式：语义分仅记录，未参与判定"
+        semantic, note, deep = await self._semantic_score(candidate, position)
+        applied = semantic is not None and not self.semantic_shadow
+        if semantic is not None and self.semantic_shadow:
+            note = (note + " " if note else "") + "影子模式：语义分仅记录，未参与判定"
+        if pre.hard_failed and semantic is None:
+            note = (note + " " if note else "") + "硬性条件未通过，且模型未给出语义分"
 
         result = evaluate(
             candidate,
@@ -474,13 +555,21 @@ class ScreeningService:
         candidate.score = result.score
         candidate.score_detail = result.model_dump(mode="json")
         candidate.hard_failed = result.hard_failed
-        candidate.status = (
-            CandidateStatus.SCREENED_PASSED if result.passed else CandidateStatus.SCREENED_REJECTED
-        )
+        if result.passed:
+            candidate.status = CandidateStatus.SCREENED_PASSED
+        elif result.needs_review:
+            candidate.status = CandidateStatus.NEEDS_REVIEW
+        else:
+            candidate.status = CandidateStatus.SCREENED_REJECTED
         await self.session.flush()
 
+        event_name = (
+            "screening.passed"
+            if result.passed
+            else ("screening.needs_review" if result.needs_review else "screening.rejected")
+        )
         await self.events.record(
-            "screening.passed" if result.passed else "screening.rejected",
+            event_name,
             actor=Actor.ROBOT,
             object_type="candidate",
             object_id=candidate.id,
@@ -497,6 +586,7 @@ class ScreeningService:
                 "semantic_score": result.semantic_score,
                 "semantic_applied": result.semantic_applied,
                 "semantic_note": result.semantic_note,
+                "needs_review": result.needs_review,
             },
             note=result.reason,
         )
@@ -513,7 +603,7 @@ async def screen_all(
     settings: Settings | None = None,
 ) -> dict[str, int]:
     service = ScreeningService(session, llm=llm, company_name=company_name, settings=settings)
-    passed = rejected = skipped = 0
+    passed = rejected = skipped = review = 0
     for candidate in candidates:
         position = positions.get(candidate.position_id or -1)
         if position is None:
@@ -522,9 +612,11 @@ async def screen_all(
         result = await service.screen_candidate(candidate, position)
         if result.passed:
             passed += 1
+        elif result.needs_review:
+            review += 1
         else:
             rejected += 1
-    return {"passed": passed, "rejected": rejected, "skipped": skipped}
+    return {"passed": passed, "rejected": rejected, "skipped": skipped, "needs_review": review}
 
 
 __all__ = ["EDUCATION_RANK", "ScreeningService", "education_rank", "evaluate", "screen_all"]

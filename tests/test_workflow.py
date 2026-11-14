@@ -84,7 +84,9 @@ async def test_cycle_screens_and_dispatches(client, cycle, settings) -> None:
     dispatch_text = next(m["body"] for m in messages if "收到 3 份" in m["body"])
     assert dispatch_text.startswith("张总")
     assert "通过 2 份" in dispatch_text
-    assert "已发您邮箱" in dispatch_text
+    # mock 模式下一封邮件都没发，文案就不能说「已发您邮箱」（2026-11-14 修）
+    assert "演练模式" in dispatch_text
+    assert "已发您邮箱" not in dispatch_text
 
     # 主管邮箱收到简历包副本（这条路径支撑“在原邮件上回复”）
     outbox = read_outbox(settings)
@@ -248,3 +250,93 @@ async def test_supervisor_reply_by_email_path(client, cycle) -> None:
     assert all(
         item["status"] == "interview_notified" for item in candidates if item["name"] in {"张明", "李四"}
     )
+
+
+async def test_repeated_same_time_schedule_does_not_resend(client, cycle, settings) -> None:
+    """同一人、同一时间重复排期：只发一封，第二句明确回「时间没变」。
+
+    2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封一样的邮件。
+    主管那边也没任何提示，只会怀疑机器人没听懂。
+    """
+    first = await client.post(
+        "/api/v1/feishu/webhook",
+        json=feishu_text_event(
+            open_id=BACKEND_SUPERVISOR,
+            text="请通知张明，2026年11月25日下午两点来公司面试",
+            message_id="om_dup_1",
+        ),
+    )
+    assert first.json()["detail"]["notices_sent"] == 1
+
+    second = await client.post(
+        "/api/v1/feishu/webhook",
+        json=feishu_text_event(
+            open_id=BACKEND_SUPERVISOR,
+            text="张明 2026年11月25号下午两点，其它不变",
+            message_id="om_dup_2",
+        ),
+    )
+    detail = second.json()["detail"]
+    assert detail["notices_sent"] == 0
+    assert detail["notices_unchanged"] == ["张明"]
+
+    outbox = [m for m in read_outbox(settings) if "zhangming@example.com" in m.to_addresses]
+    assert len(outbox) == 1
+
+
+async def test_repeated_same_time_schedule_does_not_resend(client, cycle, settings) -> None:
+    """同一人、同一时间重复排期：只发一封，第二句明确回「时间没变」。
+
+    2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封一样的邮件。
+    主管那边也没任何提示，只会怀疑机器人没听懂。
+    """
+    first = await client.post(
+        "/api/v1/feishu/webhook",
+        json=feishu_text_event(
+            open_id=BACKEND_SUPERVISOR,
+            text="请通知张明，2026年11月25日下午两点来公司面试",
+            message_id="om_dup_1",
+        ),
+    )
+    assert first.json()["detail"]["notices_sent"] == 1
+
+    second = await client.post(
+        "/api/v1/feishu/webhook",
+        json=feishu_text_event(
+            open_id=BACKEND_SUPERVISOR,
+            text="张明 2026年11月25号下午两点，其它不变",
+            message_id="om_dup_2",
+        ),
+    )
+    detail = second.json()["detail"]
+    assert detail["notices_sent"] == 0
+    assert detail["notices_unchanged"] == ["张明"]
+
+    outbox = [m for m in read_outbox(settings) if "zhangming@example.com" in m.to_addresses]
+    assert len(outbox) == 1
+
+
+async def test_needs_review_candidate_can_be_scheduled(client, cycle, services) -> None:
+    """「待人工复核」的人，主管点名就能约 —— 这才是复核的出口。
+
+    改前：系统判「待复核」，主管说「让他来面试」时回「当前状态不可排期」——
+    换个名字继续淘汰，还让主管以为机器人不听话。
+    """
+    from sqlalchemy import select
+
+    from model.candidate import Candidate, CandidateStatus
+
+    row = (
+        await services.session.execute(select(Candidate).where(Candidate.name == "王芳"))
+    ).scalars().one()
+    row.status = CandidateStatus.NEEDS_REVIEW
+    await services.session.commit()
+
+    payload = feishu_text_event(
+        open_id=BACKEND_SUPERVISOR,
+        text="王芳见一面，2026年11月28号上午十点",
+        message_id="om_review_1",
+    )
+    body = (await client.post("/api/v1/feishu/webhook", json=payload)).json()
+    assert body["detail"]["action"] == "interview_scheduled"
+    assert body["detail"]["notices_sent"] == 1

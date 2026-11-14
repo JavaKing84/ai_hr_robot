@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.deps import build_container, build_services, set_container  # noqa: E402
+from core.timeparse import format_datetime  # noqa: E402
 
 
 async def tick(since: int, dry_run: bool, limit: int) -> int:
@@ -55,7 +56,10 @@ async def tick(since: int, dry_run: bool, limit: int) -> int:
                 if not text:
                     continue
                 sender = item.get("sender_id") or ""
-                print(f"  [{item['received_at']:%H:%M:%S}] {sender[-8:]}：{text}")
+                # 库里存的是 UTC naive，直接 %H:%M:%S 打印出来会比群里实际时间早 8 小时，
+                # 排查时对不上「他到底几点说的」。统一换算成本地时区再打。
+                stamp = format_datetime(item["received_at"], settings.timezone, "%H:%M:%S")
+                print(f"  [{stamp}] {sender[-8:]}：{text}")
                 if dry_run:
                     continue
                 if await services.messages.seen_inbound("feishu", item["message_id"]):
@@ -74,6 +78,9 @@ async def tick(since: int, dry_run: bool, limit: int) -> int:
                 )
                 if outcome.reply_text:
                     print(f"      ↳ 已回话：{outcome.reply_text[:160]}")
+                elif outcome.detail.get("reason"):
+                    # 没发出去就别说「已回话」：排查时会以为群里收到了
+                    print(f"      ↳ 未回话：{outcome.detail['reason']}")
         return 0
     finally:
         await container.engine.dispose()

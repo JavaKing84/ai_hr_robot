@@ -76,6 +76,23 @@ def feishu_event(*, open_id: str, text: str, chat_id: str = "oc_demo") -> dict:
     }
 
 
+def supervisor_open_id(settings, position_code: str = "backend_senior") -> str:
+    """从 ``config/positions.yaml`` 取负责该岗位的主管 open_id。
+
+    这里以前写死 ``ou_mock_zhangwei``。``bf2cc81`` 把配置里的主管换成真实
+    open_id 之后，步骤 3／5 再也认不出说话的人是谁，静默退化成
+    ``supervisor_unknown``——报文看着正常、机器人也回了话，只是什么都没安排。
+    主管归属本来就写在 yaml 里，所以读配置，而不是再引入一个环境变量。
+    """
+    for department in settings.load_company_config().departments:
+        if any(p.code == position_code for p in department.positions):
+            open_id = (department.supervisor.feishu_open_id or "").strip()
+            if not open_id:
+                raise RuntimeError(f"配置里岗位 {position_code} 的主管没有填写 feishu_open_id")
+            return open_id
+    raise RuntimeError(f"配置里找不到岗位 {position_code}")
+
+
 def show_detail(detail: dict, tz: str) -> None:
     """打印服务返回的 detail；时间字段转成北京时间，避免看到裸 UTC 误判。"""
     for key, value in detail.items():
@@ -112,6 +129,8 @@ async def main(keep: bool) -> None:
     await init_models(container.engine)
     print(f"公司：{settings.load_company_config().company.name}")
     print(f"模式：飞书={settings.feishu_mode}｜邮件={settings.mail_mode}｜LLM={'on' if settings.llm_enabled else 'off'}")
+    # 技术部主管的 open_id：步骤 2 挑消息、步骤 3/5 扮主管说话都用它，不再写死 mock id
+    demo_supervisor = supervisor_open_id(settings, "backend_senior")
 
     # ---------------------------------------------------------------- 步骤 0
     title("步骤 0／准备：同步职位与主管映射")
@@ -165,7 +184,7 @@ async def main(keep: bool) -> None:
                 )
             ).scalars()
         )
-    target = next((r for r in rows if r.recipient == "ou_mock_zhangwei"), rows[0] if rows else None)
+    target = next((r for r in rows if r.recipient == demo_supervisor), rows[0] if rows else None)
     title("步骤 2 产物 A／主管在飞书上收到的消息（技术部为例）")
     if target is not None:
         bullet(f"发给 {target.recipient}｜类型 文本 + 简历压缩包文件")
@@ -191,7 +210,7 @@ async def main(keep: bool) -> None:
     bullet(f"主管原话：{text}")
     async with container.session_factory() as session:
         services = build_services(session, container)
-        inbound = container.feishu.normalize_event(feishu_event(open_id="ou_mock_zhangwei", text=text))
+        inbound = container.feishu.normalize_event(feishu_event(open_id=demo_supervisor, text=text))
         outcome = await services.feedback.handle(inbound)
     bullet(f"机器人判定动作：{outcome.action}｜已处理={outcome.handled}")
     if outcome.reply_text:
@@ -247,7 +266,7 @@ async def main(keep: bool) -> None:
     title("步骤 5／主管同意改期")
     async with container.session_factory() as session:
         services = build_services(session, container)
-        inbound = container.feishu.normalize_event(feishu_event(open_id="ou_mock_zhangwei", text="同意，按他说的新时间安排"))
+        inbound = container.feishu.normalize_event(feishu_event(open_id=demo_supervisor, text="同意，按他说的新时间安排"))
         outcome = await services.feedback.handle(inbound)
     bullet(f"机器人判定动作：{outcome.action}｜已处理={outcome.handled}")
     show_detail(outcome.detail, settings.timezone)
@@ -271,7 +290,7 @@ async def show_summary(container, settings) -> None:
         label = CandidateStatus.LABELS.get(c.status, c.status)
         when = format_interview_time(c.interview_time, settings.timezone) if c.interview_time else "—"
         bullet(f"{c.name or '（未识别）'}｜{c.position_code or '—'}｜{label}｜面试时间 {when}｜分数 {c.score if c.score is not None else '—'}")
-    print("\n落盘位置：邮件副本 var/outbox/mail/｜简历包 var/packages/｜数据库 var/hr_robot.db")
+    print("\n落盘位置：邮件副本 var/outbox/mail/｜简历包 var/packages/｜数据在 DATABASE_URL 指向的 PostgreSQL 库")
 
 
 if __name__ == "__main__":

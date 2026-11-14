@@ -20,6 +20,13 @@ ConditionOperator = Literal[
     "not_in",
     "contains_any",
     "contains_all",
+    # 2026-11-14 新增：把「或」和「且」彻底分开。
+    # contains_any 的历史语义是「有一个命中就算过」，但**得分按命中比例算**，
+    # 于是「专业：人工智能」只命中 6 个关键词里的 1 个、只拿 16.7 分——
+    # 一个明确的「或」被当成了「且的部分完成」。any_of 命中即满分；
+    # all_of 才是「按完成比例给分」（要求全部命中时才用）。
+    "any_of",
+    "all_of",
     "exists",
 ]
 
@@ -29,8 +36,14 @@ class SupervisorConfig(BaseModel):
 
     name: str
     title: str = Field(description="称呼，如「张总」，用于飞书消息开头")
-    feishu_open_id: str = Field(description="飞书 open_id 或邮箱，机器人据此定向发送")
+    #: 预留的飞书 open_id：**可以留空**。留空时该主管等进群说一句「绑定<部门>」自助绑定。
+    #: 为什么允许留空：open_id 是「应用内用户标识」，同一个人换个应用就是另一个值，
+    #: 让 HR 去别处抄一串 ou_xxx 填进 YAML，抄对了也可能抄到另一个应用的视角。
+    feishu_open_id: str = ""
     email: str = ""
+    #: 部门稳定标识（默认取部门名）。主管记录的 upsert 键、绑定时的匹配目标都用它，
+    #: 不再用 open_id 当主键——那个字段现在可以是空的（未绑定）。
+    code: str = ""
 
 
 class HardCondition(BaseModel):
@@ -107,6 +120,8 @@ class DepartmentConfig(BaseModel):
         for position in self.positions:
             if not position.department:
                 position.department = self.name
+        if not self.supervisor.code:
+            self.supervisor.code = self.name
         return self
 
 

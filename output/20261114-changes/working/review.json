@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "score": 95,
+  "dimensions": {
+    "design_token_compliance": {
+      "passed": true,
+      "score": 80,
+      "issues": [
+        "[DT-04] style 中 font-family 直接指定字体族 \"\"Consolas\", \"Courier New\", monospace\"，请替换为 var(--ff-*)"
+      ]
+    },
+    "structural_integrity": {
+      "passed": true,
+      "score": 100,
+      "issues": []
+    },
+    "typographic_quality": {
+      "passed": true,
+      "score": 100,
+      "issues": []
+    },
+    "genre_fit": {
+      "passed": true,
+      "score": 100,
+      "issues": []
+    },
+    "decoration_usage": {
+      "passed": true,
+      "score": 100,
+      "issues": []
+    },
+    "security": {
+      "passed": true,
+      "score": 100,
+      "issues": []
+    }
+  },
+  "actionable_feedback": [
+    "[DT-04] style 中 font-family 直接指定字体族 \"\"Consolas\", \"Courier New\", monospace\"，请替换为 var(--ff-*)"
+  ]
+}

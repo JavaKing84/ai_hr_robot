@@ -204,7 +204,7 @@ class AgentService:
         facts = await self._facts(plan, positions=positions, active=active, sender_id=inbound.sender_id)
         text = await self._compose(plan, facts, supervisor, inbound.text)
         result = await self.notification.notify_supervisor(
-            supervisor.feishu_open_id, text, kind=f"agent_{plan.intent}"
+            supervisor.effective_open_id, text, kind=f"agent_{plan.intent}"
         )
         await self.events.record(
             "agent.answered",

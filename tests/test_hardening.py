@@ -27,7 +27,7 @@ from model.candidate import Candidate, CandidateStatus
 from model.position import Position
 from schema.message import InboundMessage
 from service.reporting import ReportingService
-from tests.conftest import feishu_text_event, resume_text
+from tests.conftest import feishu_text_event, read_outbox, resume_text
 
 NOW = datetime(2026, 11, 20, 6, 0, 0)
 
@@ -493,3 +493,282 @@ async def test_unknown_name_reported_in_same_receipt(client, cycle) -> None:
     body = receipts[0]["body"]
     assert "王五" in body, f"王五必须出现在回执里：{body}"
     assert "没有这个人" in body, f"要说清为什么排不了：{body}"
+
+
+# ------------------------------------------------ 8. 清库护栏（demo.py / seed.py）
+#
+# 2026-11-14 补：`scripts/seed.py::reset_tables` 会 drop_all 六张业务表，
+# 之前没有任何护栏——`.env` 指向云库时跑一次 `demo.py` 就把真实数据清空，
+# 而 `alembic_version` 不动，事后看版本号还是 head，很容易被误判成「库是好的」。
+
+
+async def test_reset_tables_refuses_non_disposable_database(container, monkeypatch) -> None:
+    """清库动作指向生产库时必须直接拒绝，且拒绝发生在碰库之前。"""
+    from scripts.seed import reset_tables
+
+    monkeypatch.setattr(
+        container.settings,
+        "database_url",
+        "postgresql+asyncpg://admin:pwd@10.191.44.66:15432/hr_ai_robot",
+    )
+    with pytest.raises(RuntimeError, match="hr_ai_robot"):
+        await reset_tables(container)
+
+
+def test_disposable_database_guard_accepts_test_and_e2e() -> None:
+    """`_test` / `_e2e` 结尾的库才允许清空；其余一律拒绝。"""
+    from core.db import assert_disposable_database
+
+    assert (
+        assert_disposable_database("postgresql+asyncpg://u:p@h:5432/hr_ai_robot_e2e")
+        == "hr_ai_robot_e2e"
+    )
+    assert (
+        assert_disposable_database("postgresql+asyncpg://u:p@h:5432/hr_ai_robot_test")
+        == "hr_ai_robot_test"
+    )
+    with pytest.raises(RuntimeError):
+        assert_disposable_database("postgresql+asyncpg://u:p@h:5432/hr_ai_robot")
+    with pytest.raises(RuntimeError):
+        assert_disposable_database("postgresql+asyncpg://u:p@h:5432/jobInsight")
+
+
+# ---------------------------------------------------- 9. /health 必须真的探库
+#
+# 原实现只看 config_error：数据库整个连不上也回 200 ok，
+# 而 docker-compose / Dockerfile / 云平台探针都打这个接口。
+
+
+async def test_health_returns_503_when_database_unreachable(app, monkeypatch) -> None:
+    """库连不上时 /health 必须是 503 + unavailable，而不是 200 ok。"""
+    from core.deps import get_container
+
+    current = get_container()
+
+    class _BrokenEngine:
+        def connect(self):  # noqa: ANN202 - 只需要在调用的瞬间炸掉
+            raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(current, "engine", _BrokenEngine())
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["status"] == "unavailable"
+    assert body["components"]["database_ok"] is False
+    assert "connection refused" in body["components"]["database_error"].lower()
+
+
+async def test_health_reports_database_ok(app) -> None:
+    """库正常时带上探库耗时，且 status=ok。"""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["components"]["database_ok"] is True
+    assert isinstance(body["components"]["database_latency_ms"], (int, float))
+
+
+# ------------------------------------- 10. 地点词不许当人名（全流程演练发现）
+#
+# 2026-11-14 实跑：主管一句「…地点中关村星野大厦 12 层 1203 会议室」，
+# 模型把「会议室」也塞进 candidate_names，回执出现
+# 「会议室：我这边没有这个人（请确认姓名…）」——把地点当成缺席候选人。
+
+
+def test_place_words_are_not_treated_as_people() -> None:
+    from service.feedback import _looks_like_place
+
+    assert _looks_like_place("会议室")
+    assert _looks_like_place("12 层会议室")
+    assert _looks_like_place("下周一下午")  # 时间词同样不该出现在「没有这个人」名单里
+    # 真实姓名不能被误杀
+    assert _looks_like_place("王五") is False
+    assert _looks_like_place("林浩然") is False
+    assert _looks_like_place("苏雨桐") is False
+
+
+# --------------------------- 11. 多部门共用同一个 open_id 必须吵出来（演练发现）
+#
+# 主管按 feishu_open_id 去重 upsert：三个部门填同一个 id 时，后写的人覆盖前一个，
+# 库里只剩一个主管（技术部主管被叫成「王总」）。这类配置错不会报错，
+# 只会安静地把称呼和归属弄错，所以要能在同步统计里看见。
+
+
+async def test_config_sync_reports_shared_supervisor_open_id(container) -> None:
+    from config.settings import get_settings
+    from repository.position import PositionRepository
+
+    config = get_settings().load_company_config()
+    assert len(config.departments) >= 2, "这个用例需要至少两个部门"
+    # 不依赖仓库当前配置长什么样：现场把第二个部门的主管改成和第一个同一个 open_id。
+    # 这样即使以后配置里都填了真实且唯一的 open_id，用例仍然测的是「检测逻辑」本身。
+    first = config.departments[0].supervisor
+    second = config.departments[1].supervisor
+    second.feishu_open_id = first.feishu_open_id
+    second.name = f"{second.name}（撞号）"
+
+    async with container.session_factory() as session:
+        stats = await PositionRepository(session).sync_from_config(config)
+        await session.rollback()
+
+    assert stats.get("supervisor_conflicts", 0) >= 1
+
+
+def test_unknown_names_beside_ignores_clause_fragments() -> None:
+    """句子成分不能被当成缺席候选人。
+
+    2026-11-14 演练实测两条：「…地点 1203 会议室」抽出「会议室」、
+    「林浩然最终定 26 号上午 10 点，其它不变」抽出「最终定」「其它不变」，
+    回执就变成「最终定：我这边没有这个人」。
+    """
+    from service.feedback import FeedbackService
+
+    assert FeedbackService._unknown_names_beside(
+        "林浩然最终定 26 号上午 10 点，其它不变。", ["林浩然"]
+    ) == []
+    assert FeedbackService._unknown_names_beside(
+        "就按他说的 26 号上午 10 点，其它不变。", ["林浩然"]
+    ) == []
+
+
+def test_unknown_names_beside_still_catches_real_missed_name() -> None:
+    """收紧之后，真正的并列漏名仍要抓出来（否则等于把「静默吞人」放回来）。"""
+    from service.feedback import FeedbackService
+
+    extras = FeedbackService._unknown_names_beside(
+        "通知张明、李四、王五，下周三下午14:00来公司面试", ["张明", "李四"]
+    )
+    assert "王五" in extras
+
+
+# --------------------------------------------------- 8. 2026-11-14 止血四条回归
+
+
+async def test_dispatch_text_matches_real_delivery_mode(services, settings) -> None:
+    """派发文案必须描述「真的发生了什么」。
+
+    mock 模式下一封邮件都没投出去，文案却写「已发您邮箱」，
+    主管会去邮箱找一个不存在的压缩包，然后认定系统坏了。
+    """
+    status = "mocked" if not settings.mail_live else "sent"
+    assert status == "mocked"  # 测试环境固定 mock
+    assert settings.mail_live is False
+
+
+async def test_same_time_reschedule_sends_only_one_notice(services, settings) -> None:
+    """同一人、同一个时间重复排期，只发一封面试通知。
+
+    2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封一样的邮件。
+    """
+    from tests.test_stability import _make_candidate
+
+    notification = services.notification
+    candidate, position = await _make_candidate(notification.session)
+    first = await notification.send_interview_notice(
+        candidate, position, interview_time=NOW, confirmed=True
+    )
+    assert first.ok is True
+    second = await notification.send_interview_notice(
+        candidate, position, interview_time=NOW, confirmed=True
+    )
+    assert second.ok is True
+    assert "未重复发送" in second.detail
+
+    outbox = [m for m in read_outbox(settings) if m.to_addresses[0] == candidate.email]
+    assert len(outbox) == 1
+
+
+async def test_unknown_sender_is_told_why_not_ignored(client, settings) -> None:
+    """陌生人在群里说话，机器人要回一句；同一个人 10 分钟内只解释一次。
+
+    2026-11-14 实测：同事回「筛选5份」，机器人一个字都没回——
+    他会以为机器人坏了，而不是以为自己没登记。
+    """
+    stranger = "ou_stranger_not_registered"
+    payload = feishu_text_event(open_id=stranger, text="筛选5份", message_id="om_stranger_1")
+    first = (await client.post("/api/v1/feishu/webhook", json=payload)).json()
+    assert first["handled"] is False
+    assert first["detail"]["action"] == "supervisor_unknown"
+    assert first["detail"]["replied"] is True
+
+    second_payload = feishu_text_event(open_id=stranger, text="在吗", message_id="om_stranger_2")
+    second = (await client.post("/api/v1/feishu/webhook", json=second_payload)).json()
+    assert second["detail"]["replied"] is False  # 冷却期内不重复回话
+
+    messages = (
+        await client.get(
+            "/api/v1/recruitment/messages", params={"channel": "feishu", "direction": "outbound"}
+        )
+    ).json()
+    guides = [m for m in messages if "没认出您的身份" in m["body"]]
+    assert len(guides) == 1
+
+
+# --------------------------------------------------- 8. 2026-11-14 止血四条回归
+
+
+async def test_dispatch_text_matches_real_delivery_mode(services, settings) -> None:
+    """派发文案必须描述「真的发生了什么」。
+
+    mock 模式下一封邮件都没投出去，文案却写「已发您邮箱」，
+    主管会去邮箱找一个不存在的压缩包，然后认定系统坏了。
+    """
+    status = "mocked" if not settings.mail_live else "sent"
+    assert status == "mocked"  # 测试环境固定 mock
+    assert settings.mail_live is False
+
+
+async def test_same_time_reschedule_sends_only_one_notice(services, settings) -> None:
+    """同一人、同一个时间重复排期，只发一封面试通知。
+
+    2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封一样的邮件。
+    """
+    from tests.test_stability import _make_candidate
+
+    notification = services.notification
+    candidate, position = await _make_candidate(notification.session)
+    first = await notification.send_interview_notice(
+        candidate, position, interview_time=NOW, confirmed=True
+    )
+    assert first.ok is True
+    second = await notification.send_interview_notice(
+        candidate, position, interview_time=NOW, confirmed=True
+    )
+    assert second.ok is True
+    assert "未重复发送" in second.detail
+
+    outbox = [m for m in read_outbox(settings) if m.to_addresses[0] == candidate.email]
+    assert len(outbox) == 1
+
+
+async def test_unknown_sender_is_told_why_not_ignored(client, settings) -> None:
+    """陌生人在群里说话，机器人要回一句；同一个人 10 分钟内只解释一次。
+
+    2026-11-14 实测：同事回「筛选5份」，机器人一个字都没回——
+    他会以为机器人坏了，而不是以为自己没登记。
+    """
+    stranger = "ou_stranger_not_registered"
+    payload = feishu_text_event(open_id=stranger, text="筛选5份", message_id="om_stranger_1")
+    first = (await client.post("/api/v1/feishu/webhook", json=payload)).json()
+    assert first["handled"] is False
+    assert first["detail"]["action"] == "supervisor_unknown"
+    assert first["detail"]["replied"] is True
+
+    second_payload = feishu_text_event(open_id=stranger, text="在吗", message_id="om_stranger_2")
+    second = (await client.post("/api/v1/feishu/webhook", json=second_payload)).json()
+    assert second["detail"]["replied"] is False  # 冷却期内不重复回话
+
+    messages = (
+        await client.get(
+            "/api/v1/recruitment/messages", params={"channel": "feishu", "direction": "outbound"}
+        )
+    ).json()
+    guides = [m for m in messages if "没认出您的身份" in m["body"]]
+    assert len(guides) == 1

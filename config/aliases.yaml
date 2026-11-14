@@ -1,0 +1,109 @@
+# =============================================================================
+# 同义词表（匹配层专用）
+#
+# 这份表只影响「比较」这一步，不改简历上抽出来的任何字段——简历写「NLP」，
+# 库里存的仍是「NLP」，只是在判断「够不够岗位要求」时把它当成「自然语言处理」。
+# 这样给主管看的证据链始终是简历原话。
+#
+# 写法：每行「规范名: [别名, 别名]」。规范名自己也算一种写法，不用重复写。
+# 分组（schools / majors / skills ...）只是给人看的，匹配时不区分——
+# 一个词无论出现在院校字段还是技能列表里，都按同一套别名认。
+#
+# 加一行就生效，不用重启（每轮闭环重新加载）。
+# 注意：同一个别名不能挂在两个规范名下，启动时会直接报错——否则「这个人到底
+# 算哪个专业」就说不清了。
+# =============================================================================
+
+schools:
+  北京邮电大学: [北邮, BUPT]
+  北京大学: [北大, PKU]
+  清华大学: [清华, THU]
+  浙江大学: [浙大, ZJU]
+  上海交通大学: [上交, 上海交大, SJTU]
+  华中科技大学: [华科, 华中大, HUST]
+  电子科技大学: [电子科大, 成电, UESTC]
+  西安电子科技大学: [西电, XDU]
+  中国科学院大学: [国科大, UCAS, 中科院大学]
+  哈尔滨工业大学: [哈工大, HIT]
+  北京航空航天大学: [北航, BUAA]
+  南京大学: [南大, NJU]
+  复旦大学: [复旦, FDU]
+  中国科学技术大学: [中科大, USTC]
+  武汉大学: [武大, WHU]
+  中山大学: [中大, SYSU]
+  东北大学: [东大, NEU]
+
+majors:
+  计算机科学与技术: [计算机, 计算机专业, 计算机科学, CS, Computer Science]
+  软件工程: [软件, 软工, Software Engineering]
+  电子信息工程: [电子信息, 电子工程, 通信工程, EE]
+  人工智能: [AI, Artificial Intelligence, 智能科学与技术]
+  数学与应用数学: [数学, 应用数学, Mathematics, 数学系]
+  自动化: [自动控制, Automation, 控制工程]
+  统计学: [统计, 应用统计, Statistics]
+  模式识别与智能系统: [模式识别, Pattern Recognition]
+  市场营销: [市场, 营销, Marketing]
+  新闻传播学: [新闻, 传播学, 新闻学, Journalism]
+
+skills:
+  # ---- 算法 / 大模型 ----
+  自然语言处理: [NLP, Natural Language Processing, 自然语言理解, NLU]
+  大语言模型: [LLM, 大模型, 大语言模型, Large Language Model, GPT, 语言模型]
+  计算机视觉: [CV, Computer Vision, 视觉识别]
+  深度学习: [Deep Learning, DL, 神经网络]
+  机器学习: [Machine Learning, ML]
+  强化学习: [Reinforcement Learning, RL]
+  Transformer: [Transformer 架构, 自注意力, Self-Attention, BERT, GPT 架构]
+  PyTorch: [Pytorch, torch, PT]
+  TensorFlow: [Tensorflow, TF, Keras]
+  信息抽取: [Information Extraction, IE, 实体抽取, NER, 命名实体识别]
+
+  # ---- 后端 / 基础设施 ----
+  Kubernetes: [K8s, K8S, k8s]
+  Docker: [容器, 容器化, Container, Dockerfile]
+  微服务: [Microservice, Microservices, 微服务架构, SOA, 服务化]
+  高并发: [High Concurrency, 高并发场景, 并发编程, 大流量]
+  分布式: [Distributed, 分布式系统, 分布式架构, 集群]
+  性能优化: [Performance Optimization, 性能调优, 调优, 性能瓶颈]
+  稳定性: [高可用, High Availability, HA, 容灾, SLA]
+  重构: [Refactoring, 代码重构, 架构重构]
+  PostgreSQL: [Postgres, PG, pgsql]
+  MySQL: [Mysql, MariaDB]
+  Redis: [redis, Redis 缓存]
+  FastAPI: [Fast Api, fastapi]
+  Spring: [Spring Boot, SpringBoot, Spring Cloud, SpringCloud]
+  Django: [django]
+  Flask: [flask]
+
+  # ---- 前端 / 通用 ----
+  JavaScript: [JS, ECMAScript, ES6]
+  TypeScript: [TS]
+  Node.js: [NodeJS, Node]
+
+  # ---- 产品 ----
+  需求分析: [Requirements Analysis, 需求调研, 需求梳理, 需求管理]
+  PRD: [Product Requirement Document, 产品需求文档, 需求文档]
+  产品设计: [Product Design, 产品方案, 原型设计, 交互设计]
+  产品经理: [PM, Product Manager, 产品负责人]
+  用户研究: [User Research, 用户调研, 用户访谈]
+
+  # ---- 市场 / 运营 ----
+  内容运营: [Content Operation, 内容策划, 内容营销, 内容增长]
+  活动策划: [活动运营, Event Planning, 活动执行, campaign]
+  新媒体: [新媒体运营, Social Media, 社交媒体, 公众号, 抖音, 小红书]
+  投放: [广告投放, Advertising, Ads, 信息流投放, 买量]
+  # SEO / SEM 是独立技能，不是「投放」的别名——清单里把它们并列时是三个不同要求，
+  # 合并会让只懂 SEO 的人直接拿到「投放」这项的分。
+  SEO: [搜索引擎优化, Search Engine Optimization]
+  SEM: [搜索引擎营销, Search Engine Marketing]
+  用户增长: [Growth, 增长运营, Growth Hacking]
+  数据分析: [Data Analysis, 数据运营, 数据洞察, BI]
+
+  # ---- 研究与成果 ----
+  论文: [Paper, Publication, 发表论文, 期刊, SCI, EI]
+  顶会: [Top Conference, CVPR, NeurIPS, NIPS, ICML, ICLR, ACL, EMNLP, AAAI, IJCAI]
+  竞赛: [Competition, 比赛, 竞赛获奖, 大赛]
+  Kaggle: [kaggle, 数据竞赛]
+  召回: [Recall, 召回率, 召回模型]
+  上线: [Launch, 上线部署, 生产环境, Go Live]
+  落地: [Implementation, 落地应用, 业务落地, 部署]
