@@ -74,10 +74,15 @@ class FeishuClient:
         return await self.send_text(open_id, text)
 
     async def push_file(
-        self, open_id: str, file_path: str | Path, *, file_name: str | None = None
+        self,
+        open_id: str,
+        file_path: str | Path,
+        *,
+        file_name: str | None = None,
+        chat_id: str = "",
     ) -> FeishuSendResult:
         if self.settings.feishu_group_push:
-            return await self.send_group_file(file_path, file_name=file_name)
+            return await self.send_group_file(file_path, file_name=file_name, chat_id=chat_id)
         return await self.send_file(open_id, file_path, file_name=file_name)
 
     # --------------------------------------------------------- 出站：群机器人
@@ -154,13 +159,21 @@ class FeishuClient:
             return FeishuSendResult(ok=False, mode="live", error=str(exc))
 
     async def send_group_file(
-        self, file_path: str | Path, *, file_name: str | None = None
+        self,
+        file_path: str | Path,
+        *,
+        file_name: str | None = None,
+        chat_id: str = "",
     ) -> FeishuSendResult:
         """把简历压缩包发到群里。
 
         自定义机器人 webhook **不支持** file 消息，必须用应用身份先
         ``im/v1/files`` 上传拿 file_key，再 ``im/v1/messages`` 发到 chat_id。
         没配 ``FEISHU_CHAT_ID`` 时降级为「文本提示 + 本地路径」，绝不静默丢文件。
+
+        ``chat_id`` 由调用方按岗位查主管绑定时所在的群，全局配置只作兜底：
+        切到私聊模式（``FEISHU_PUSH_TARGET=user``）后，压缩包必须发到主管自己
+        那个群，否则文本私聊到了人、文件还留在测试群，谁都看不出哪里错了。
         """
         path = Path(file_path)
         if not path.exists():
@@ -175,7 +188,7 @@ class FeishuClient:
             )
             return FeishuSendResult(ok=True, mode="mock", message_id=message_id)
 
-        chat_id = (self.settings.feishu_chat_id or "").strip()
+        chat_id = (chat_id or self.settings.feishu_chat_id or "").strip()
         if not chat_id:
             await self.send_group_text(
                 f"（简历压缩包已生成，但未配置 FEISHU_CHAT_ID，无法上传到群）{name}"

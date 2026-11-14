@@ -47,6 +47,28 @@ class CandidateRepository(BaseRepository[Candidate]):
         )
         return list(result.scalars().all())
 
+    async def list_pending_dispatch(self) -> list[Candidate]:
+        """待派发：筛过通过、但还没成功送到主管手上的人（**不限轮次**）。
+
+        2026-11-14 晚修。原来派发按 ``cycle_id`` 取人，于是两件事永远不成立：
+
+        1. 某一轮三个通道全挂，代码注释写着「下一轮 dispatch 会再次尝试」——
+           可下一轮的 ``cycle_id`` 是新的，这个人再也不会被取到，简历就此丢失；
+        2. HR 把误杀的人捞回成 ``screened_passed``，他也进不了任何一轮的包。
+
+        改成以状态为准：派发成功的会被推进到 ``dispatched``，所以这里天然幂等，
+        不会重复打扰主管；没成功的留在 ``screened_passed`` 上，下一轮自动补上。
+        """
+        result = await self.session.execute(
+            select(Candidate)
+            .where(
+                Candidate.status == CandidateStatus.SCREENED_PASSED,
+                Candidate.position_id.is_not(None),
+            )
+            .order_by(Candidate.position_id, Candidate.score.desc(), Candidate.id)
+        )
+        return list(result.scalars().all())
+
     async def list_dispatched_for_positions(self, position_ids: Sequence[int]) -> list[Candidate]:
         """某一轮已经发给主管、等待其反馈的候选人。"""
         if not position_ids:

@@ -88,13 +88,23 @@ class NotificationService:
 
     # ------------------------------------------------- 分发：简历包 → 主管
     async def dispatch_cycle(self, cycle_id: int) -> list[PackageDispatchResult]:
-        """把本轮「筛选通过」的候选人按职位打包，发给对应主管（飞书 + 邮件副本）。"""
+        """把「筛选通过」的候选人按职位打包，发给对应主管（飞书 + 邮件副本）。
+
+        2026-11-14 晚两处修正：
+
+        - **通过名单按状态取、不再按轮次取**（``list_pending_dispatch``）。原来
+          上一轮投递失败的人、以及 HR 事后捞回来的人，都因为 ``cycle_id`` 变了
+          而永远进不了任何一轮的包。
+        - **把被淘汰的人也说一句**。淘汰者原来完全不出现在主管面前，误杀不会有人
+          投诉，只会表现为「简历怎么这么少」。现在压缩包里带一份未通过清单，
+          群消息只说人数，不刷屏。
+        """
         results: list[PackageDispatchResult] = []
-        candidates = await self.candidates.list_by_cycle(cycle_id)
-        passed = [c for c in candidates if c.status == CandidateStatus.SCREENED_PASSED]
-        # 硬性条件存疑、已被判「待人工复核」的人：不占通过名额，但必须让主管看见，
-        # 否则等于系统替他做了「淘汰」这个决定，而他连有这号人都不知道。
-        review = [c for c in candidates if c.status == CandidateStatus.NEEDS_REVIEW]
+        cycle_candidates = await self.candidates.list_by_cycle(cycle_id)
+        passed = await self.candidates.list_pending_dispatch()
+        # 待复核按**本轮**取：同一个待复核的人每天重新播报一遍，会把主管训练成不看消息。
+        review = [c for c in cycle_candidates if c.status == CandidateStatus.NEEDS_REVIEW]
+        rejected = [c for c in cycle_candidates if c.status == CandidateStatus.SCREENED_REJECTED]
         by_position: dict[int, list[Candidate]] = {}
         for candidate in passed:
             if candidate.position_id:
@@ -103,8 +113,14 @@ class NotificationService:
         for candidate in review:
             if candidate.position_id:
                 review_by_position.setdefault(candidate.position_id, []).append(candidate)
+        rejected_by_position: dict[int, list[Candidate]] = {}
+        for candidate in rejected:
+            if candidate.position_id:
+                rejected_by_position.setdefault(candidate.position_id, []).append(candidate)
         # 某岗位「一个通过的都没有、只有待复核」时也要发一条：
         # 否则那个人连出现在主管眼前的机会都没有，等于换个理由淘汰。
+        # 「全部被淘汰」的岗位不发空包：主管拿不到能约的人，HR 日报里已经有份数，
+        # 再往群里推一个 0 份简历的压缩包只会让人忽略这个群。
         position_ids = list(dict.fromkeys([*by_position.keys(), *review_by_position.keys()]))
 
         for position_id in position_ids:
@@ -112,7 +128,8 @@ class NotificationService:
             position = await self.session.get(Position, position_id)
             if position is None:
                 continue
-            received_count = len([c for c in candidates if c.position_id == position_id])
+            received_count = len([c for c in cycle_candidates if c.position_id == position_id])
+            reject_group = rejected_by_position.get(position_id, [])
             try:
                 result = await self._dispatch_position(
                     cycle_id,
@@ -120,6 +137,7 @@ class NotificationService:
                     group,
                     received_count,
                     review=review_by_position.get(position_id, []),
+                    rejected=reject_group,
                 )
             except Exception as exc:  # noqa: BLE001 - 单职位失败不影响其他部门
                 logger.exception("dispatch.failed", extra=log_extra(cycle_id=cycle_id, position=position.code))
@@ -144,13 +162,16 @@ class NotificationService:
         received_count: int,
         *,
         review: Sequence[Candidate] = (),
+        rejected: Sequence[Candidate] = (),
     ) -> PackageDispatchResult:
         # 真正发到哪个号：主管自己绑定过的优先，配置里预置的兜底。
         # 不能直接信 position.supervisor_open_id——那一列是同步时的快照，
         # 主管刚刚在群里绑定完，这里就该发到新号上。
         target_open_id = await self._target_open_id(position)
+        # 发文件的群号同理：主管绑定时所在的群 → 全局 FEISHU_CHAT_ID 兜底。
+        target_chat_id = await self._target_chat_id(position)
         package_path, package_name = self._build_package(
-            cycle_id, position, candidates, received_count, review=review
+            cycle_id, position, candidates, received_count, review=review, rejected=rejected
         )
 
         roster = [
@@ -186,6 +207,9 @@ class NotificationService:
             mail_live=self.settings.mail_live,
             feishu_live=self.settings.feishu_live,
             review=review_roster,
+            # 群消息只说人数，名字放在压缩包的筛选说明里：把淘汰名单刷在群里，
+            # 主管和 HR 都在的群会变成公开讨论「为什么不要这个人」的地方。
+            rejected_count=len(rejected),
         )
 
         if not target_open_id and not self.settings.feishu_group_push:
@@ -229,7 +253,7 @@ class NotificationService:
                 parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
             )
             file_result = await self.feishu.push_file(
-                target_open_id, package_path, file_name=package_name
+                target_open_id, package_path, file_name=package_name, chat_id=target_chat_id
             )
             await self._record_feishu_out(
                 recipient=self._feishu_recipient(target_open_id),
@@ -323,6 +347,23 @@ class NotificationService:
                 return supervisor.effective_open_id
         return (position.supervisor_open_id or "").strip()
 
+    async def _target_chat_id(self, position: Position) -> str:
+        """这个岗位的文件该发到哪个群。
+
+        只有切到「私聊推送」时才会用上：文本能按 ``open_id`` 发到人，
+        但文件必须按 ``chat_id`` 发到某个会话。主管绑定时所在的群存在
+        ``supervisor.chat_id`` 里，全局 ``FEISHU_CHAT_ID`` 只作兜底——
+        否则一旦改成私聊模式，压缩包会继续发到那个全局测试群，
+        主管自己收不到，却谁都看不出哪里错了。
+        """
+        code = (position.department or "").strip()
+        if code:
+            row = await self.session.execute(select(Supervisor).where(Supervisor.code == code))
+            supervisor = row.scalars().first()
+            if supervisor is not None and (supervisor.chat_id or "").strip():
+                return supervisor.chat_id.strip()
+        return (self.settings.feishu_chat_id or "").strip()
+
     async def _alert_unbound_supervisor(self, position: Position) -> None:
         """主管没绑号导致发不出去时，第一时间告诉 HR 该找谁。
 
@@ -348,11 +389,14 @@ class NotificationService:
         received_count: int,
         *,
         review: Sequence[Candidate] = (),
+        rejected: Sequence[Candidate] = (),
     ) -> tuple[Path, str]:
         """把该职位的简历打成 zip（含一份 summary.md），文件名体现部门与职位。
 
         「待复核」的简历放在 zip 内的 ``待复核/`` 子目录：主管要判断系统是不是判错，
         必须能读到原件；放在同一层又会和「已通过」混在一起，容易被误当成推荐名单。
+        未通过的只列在筛选说明里（姓名 + 分数 + 原因），不放简历原件：
+        目的是让「淘汰」这件事可见、可追，不是把淘汰者重新推给主管。
         """
         package_dir = self.settings.packages_dir / str(cycle_id)
         package_dir.mkdir(parents=True, exist_ok=True)
@@ -398,6 +442,15 @@ class NotificationService:
                 }
                 for c in review
             ],
+            rejected=[
+                {
+                    "name": c.name or "未命名",
+                    "score": round(c.score or 0, 1),
+                    "reason": _reject_reason(c),
+                }
+                for c in rejected
+            ],
+            rejected_count=len(rejected),
         )
 
         with zipfile.ZipFile(package_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -1483,6 +1536,23 @@ def _review_reason(candidate: Candidate) -> str:
     if not parts:
         return "规则判不合格，建议人工确认"
     return "".join(parts)
+
+
+def _reject_reason(candidate: Candidate) -> str:
+    """未通过的那一行给一句可核对的原因。
+
+    只写「未通过」等于什么都没说：HR 无法判断是系统判错还是真的不合适，
+    而这类误杀从来不会有人投诉。
+    """
+    detail = candidate.score_detail or {}
+    reason = str(detail.get("reason") or "").strip()
+    if reason:
+        return reason[:80]
+    threshold = detail.get("threshold")
+    score = candidate.score or 0
+    if threshold:
+        return f"规则分 {score:.1f}，低于阈值 {float(threshold):.0f}"
+    return f"规则分 {score:.1f}，低于岗位阈值"
 
 
 def markdown_to_html(text: str) -> str:

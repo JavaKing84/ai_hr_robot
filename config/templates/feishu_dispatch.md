@@ -9,4 +9,7 @@
 · {{ c.name }}｜{{ c.dimension }}：{{ c.reason }}
 {% endfor -%}
 {% endif -%}
+{% if rejected_count -%}
+本轮另有 {{ rejected_count }} 人未通过筛选，名单与原因见压缩包内「00-筛选说明.md」；觉得判错了让 HR 捞回来即可。
+{% endif -%}
 回复「通知张三、李四，下周三下午两点」即可安排面试。
