@@ -86,6 +86,22 @@ class Candidate(TimestampMixin, Base):
             "interview_time",
             postgresql_where=text("interview_time IS NOT NULL"),
         ),
+        # 保留期 purge 只扫「已软删」的少数行，活跃行不进这个索引
+        Index(
+            "ix_candidates_deleted_at",
+            "deleted_at",
+            postgresql_where=text("deleted_at IS NOT NULL"),
+        ),
+        # 排期冲突查询：department = ? AND interview_time = ? AND status IN (...)
+        # AND deleted_at IS NULL。三列都进键（等值列在前）、谓词与查询完全对齐，
+        # 10 万行 EXPLAIN 实测堆块 66→10、cost 207→16；见迁移 0007 说明。
+        Index(
+            "ix_candidates_dept_time_status",
+            "department",
+            "interview_time",
+            "status",
+            postgresql_where=text("interview_time IS NOT NULL AND deleted_at IS NULL"),
+        ),
         Index(
             "ix_candidates_skills_gin",
             "skills",
@@ -147,6 +163,12 @@ class Candidate(TimestampMixin, Base):
     interview_time: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     interview_location: Mapped[str] = mapped_column(String(255), default="")
     cycle_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+    # 软删除（2026-11-14 新增，合规出口）：候选人说「把我的简历删掉」时，
+    # 不物理删行——事件流水、漏斗统计都要引用这条记录。打上 deleted_at 后
+    # 所有业务查询自动排除；超过保留期由 purge 把 PII 字段抹掉、删除原件。
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    deleted_reason: Mapped[str] = mapped_column(String(255), default="", server_default="")
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<Candidate {self.id} {self.name} {self.status}>"

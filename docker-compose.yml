@@ -5,11 +5,16 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: hr
-      POSTGRES_PASSWORD: hr
+      # 口令不再写死在仓库里：默认值只用于首次初始化卷。
+      # 注意 POSTGRES_PASSWORD 只在**初始化空卷**时生效；已有 pgdata 卷要换口令，
+      # 正确做法是进容器 ALTER USER（改这里再 up 是无效的）。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-please-change-me}
       POSTGRES_DB: hr_ai_robot
       TZ: Asia/Shanghai
     ports:
-      - "5432:5432"
+      # 只绑回环：库不需要对外网暴露，本机 psql / Navicat 够用；
+      # 其他机器要连，走 SSH 隧道或显式改回 "5432:5432"。
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -22,9 +27,10 @@ services:
     build: .
     environment:
       ENVIRONMENT: prod
-      DATABASE_URL: postgresql+asyncpg://hr:hr@postgres:5432/hr_ai_robot
+      # 口令与 postgres 服务保持同源，改一处即可
+      DATABASE_URL: postgresql+asyncpg://hr:${POSTGRES_PASSWORD:-please-change-me}@postgres:5432/hr_ai_robot
       TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
-      # 内部接口令牌：容器内默认必须配（未配则 /health 会显示 auth=disabled）
+      # 内部接口令牌：prod 下未配会拒绝启动（见 factory/lifespan.py）
       API_TOKEN: ${API_TOKEN:-}
       # 启动时自动 alembic upgrade head
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
@@ -56,7 +62,9 @@ services:
       SCHEDULE_CRON: ${SCHEDULE_CRON:-0 9 * * *}
       INBOUND_POLL_SECONDS: ${INBOUND_POLL_SECONDS:-300}
     ports:
-      - "8000:8000"
+      # 只绑回环：API 只该从本机 / 反向代理后面的内网访问。
+      # 要直接对外，改回 "8000:8000" 并自行上 HTTPS 与限流。
+      - "127.0.0.1:8000:8000"
     volumes:
       # 简历原件 / 简历包 zip / IMAP 水位 / mock outbox 都在 app 容器内的 var/。
       # 不挂卷的话：容器一重建就丢原件，水位一丢就会把历史邮件当新邮件重拉一遍。
@@ -65,7 +73,9 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      # 存活探针用 /livez（不探库）：库抖动不该让编排重启进程，重启救不了数据库。
+      # 流量摘除/告警用 /health（探库、503）。
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/livez || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5

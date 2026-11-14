@@ -1,0 +1,9 @@
+ calls | total_ms | mean_ms | shared_blks_hit | shared_blks_read | rows |                                              query                                              
+-------+----------+---------+-----------------+------------------+------+-------------------------------------------------------------------------------------------------
+    40 |   139.04 |    3.48 |           16160 |                0 |  400 | SELECT id FROM perf_probe WHERE department=$1 AND interview_time=$2 AND status IN ($3,$4) AND d
+     1 |    45.35 |   45.35 |            2063 |               35 |    0 | CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_probe_dept_time_status ON perf_probe (department, in
+     1 |    12.98 |   12.98 |            2839 |                0 |    0 | CREATE EXTENSION IF NOT EXISTS pg_stat_statements
+     2 |     9.55 |    4.77 |            1126 |                1 |    0 | EXPLAIN (ANALYZE, BUFFERS) SELECT id FROM perf_probe WHERE department=$1 AND interview_time=$2 
+     1 |     0.13 |    0.13 |               0 |                0 |    1 | SELECT pg_stat_statements_reset()
+(5 rows)
+

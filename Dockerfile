@@ -25,6 +25,6 @@ RUN mkdir -p var/resumes var/packages var/outbox/mail var/mock_inbox
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8000/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/livez || exit 1
 
 CMD ["uv", "run", "--no-dev", "python", "-m", "core.main"]

@@ -9,13 +9,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import Settings
+from core.exceptions import ConflictError, NotFoundError
 from core.logging import get_logger, log_extra
 from core.timeparse import now_local, now_utc_naive
-from model.candidate import CandidateStatus
+from model.candidate import Candidate, CandidateStatus
 from model.event import Actor
+from model.message import Channel, Direction, Message
+from model.position import Position
 from repository.candidate import CandidateRepository
 from repository.event import EventRepository
 from repository.position import PositionRepository
@@ -198,6 +202,142 @@ class Orchestrator:
             await self.notification.notify_supervisor(self._hr_open_id, text, kind="hr_daily_summary")
         except Exception as exc:  # noqa: BLE001 - 报数失败不影响闭环
             logger.warning("cycle.hr_summary_failed", extra=log_extra(error=str(exc)))
+
+    # ------------------------------------------------- 人工纠错：捞回误杀
+    async def reconsider_candidate(self, candidate_id: int, *, reason: str = "") -> Candidate:
+        """把「淘汰 / 待复核」的候选人放回通过，下一轮派发时进主管的简历包。
+
+        为什么要有这条路径：淘汰者原来既不进简历包、也没有任何入口可以改判，
+        HR 只能进库手改一行 status——而库里改错一个人，就是别人收到他的简历。
+
+        只改状态 + 留事件，**不在这里触发发送**：发给主管仍由下一轮
+        ``dispatch_cycle`` 统一做（它按状态取待派发的人），避免出现第二条发送路径。
+        """
+        candidate = await self.session.get(Candidate, candidate_id)
+        if candidate is None:
+            raise NotFoundError(f"候选人 {candidate_id} 不存在")
+
+        allowed = {CandidateStatus.SCREENED_REJECTED, CandidateStatus.NEEDS_REVIEW}
+        if candidate.status not in allowed:
+            raise ConflictError(
+                f"只有「未通过」或「待人工复核」可以捞回，当前状态是 {candidate.status}"
+            )
+
+        from_state = candidate.status
+        candidate.status = CandidateStatus.SCREENED_PASSED
+        await self.session.flush()
+        await self.events.record(
+            "candidate.reconsidered",
+            actor=Actor.HR,
+            object_type="candidate",
+            object_id=candidate.id,
+            from_state=from_state,
+            to_state=CandidateStatus.SCREENED_PASSED,
+            detail={"reason": reason[:200], "score": candidate.score},
+            note="HR 人工改判：放回通过名单，下一轮随简历包发给主管",
+        )
+        await self.session.commit()
+        logger.info(
+            "candidate.reconsidered",
+            extra=log_extra(candidate_id=candidate.id, from_state=from_state, reason=reason[:100]),
+        )
+        return candidate
+
+    async def withdraw_interview_notice(self, candidate_id: int, *, reason: str = "") -> Candidate:
+        """撤回面试通知：草稿直接作废；已发出的补一封撤销邮件（SMTP 没有真撤回）。
+
+        两种情形：
+        - 草稿（``interview_pending_confirm``）：还没投递，作废草稿、清掉排期，
+          候选人退回「已发主管」，全程候选人无感知；
+        - 已通知（``interview_notified``）：邮件收不回，只能补发一封撤销通知
+          （同线程，见 ``send_interview_withdrawal``），发成功后状态回到
+          「主管已反馈」等重新安排；撤销邮件没发出去则**保持原状态**——
+          候选人以为面试有效、系统却当他没约，是最坏的不一致。
+        """
+        candidate = await self.session.get(Candidate, candidate_id)
+        if candidate is None:
+            raise NotFoundError(f"候选人 {candidate_id} 不存在")
+
+        from_state = candidate.status
+        old_time = candidate.interview_time
+
+        if from_state == CandidateStatus.INTERVIEW_PENDING_CONFIRM:
+            drafts = await self.session.execute(
+                select(Message).where(
+                    Message.candidate_id == candidate.id,
+                    Message.channel == Channel.EMAIL,
+                    Message.direction == Direction.OUTBOUND,
+                    Message.status == "pending_approval",
+                )
+            )
+            for record in drafts.scalars().all():
+                record.status = "cancelled"
+            # 回「主管已反馈」而不是「已发主管」：主管说过「谁几点面试」这句话，
+            # 这是已发生的反馈，撤回草稿只撤销我们对这句话的执行，不抹掉他发过话。
+            candidate.status = CandidateStatus.SUPERVISOR_FEEDBACK
+            candidate.interview_time = None
+            candidate.interview_location = ""
+            await self.session.flush()
+            await self.events.record(
+                "interview.notice_withdrawn",
+                actor=Actor.HR,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=from_state,
+                to_state=candidate.status,
+                detail={
+                    "reason": reason[:200],
+                    "was_draft": True,
+                    "interview_time": old_time.isoformat() if old_time else None,
+                },
+                note="面试通知草稿撤回：未投递，候选人无感知",
+            )
+        elif from_state == CandidateStatus.INTERVIEW_NOTIFIED:
+            position = (
+                await self.session.get(Position, candidate.position_id)
+                if candidate.position_id
+                else None
+            )
+            if position is None:
+                raise ConflictError(f"候选人 {candidate_id} 未归位职位，无法生成撤销通知")
+            result = await self.notification.send_interview_withdrawal(
+                candidate, position, reason=reason
+            )
+            if not result.ok:
+                raise ConflictError(
+                    f"撤销邮件发送失败（{result.detail}），状态保持「已通知」；"
+                    "候选人仍认为面试有效，请人工联系或稍后重试"
+                )
+            candidate.status = CandidateStatus.SUPERVISOR_FEEDBACK
+            candidate.interview_time = None
+            candidate.interview_location = ""
+            await self.session.flush()
+            await self.events.record(
+                "interview.notice_withdrawn",
+                actor=Actor.HR,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=from_state,
+                to_state=candidate.status,
+                detail={
+                    "reason": reason[:200],
+                    "was_draft": False,
+                    "interview_time": old_time.isoformat() if old_time else None,
+                    "message_id": result.message_id,
+                },
+                note="已发出面试通知的撤回：撤销邮件已补发，等主管重新安排",
+            )
+        else:
+            raise ConflictError(
+                f"只有「待确认草稿」或「已通知」可以撤回，当前状态是 {from_state}"
+            )
+
+        await self.session.commit()
+        logger.info(
+            "interview.notice_withdrawn",
+            extra=log_extra(candidate_id=candidate.id, from_state=from_state, reason=reason[:100]),
+        )
+        return candidate
 
     async def poll_inbound(self) -> EmailPollResponse:
         """高频入站轮询（主管反馈 / 候选人回信）。"""

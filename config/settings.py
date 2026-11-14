@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # 确认请求发给谁；留空则发给该岗位主管，填了统一发给这个 HR。
     hr_feishu_open_id: str = ""
 
+    # 软删除候选人的保留期（天）：超过后 purge 会抹掉 PII 字段并删除简历原件，
+    # 只留一行「存在过」的骨架供事件流水与漏斗统计引用。
+    candidate_retention_days: int = Field(default=180, ge=30)
+
     # 语义分影子模式：照常打分并留痕，但通过与否仍按规则分判定。
     #
     # 2026-11-14 默认关闭（=语义分参与判定）。原来默认开着的理由是「怕名单整体平移」，
@@ -259,6 +263,15 @@ class Settings(BaseSettings):
     @property
     def feishu_live(self) -> bool:
         return self.feishu_mode == "live"
+
+    @property
+    def is_production(self) -> bool:
+        """是否按生产环境对待：prod 下无鉴权直接拒绝启动（见 lifespan）。
+
+        显式白名单 dev/test，其余拼写一律按生产处理——拼错环境名时
+       宁可拦住也不裸奔。
+        """
+        return self.environment.strip().lower() not in ("", "dev", "development", "test", "local")
 
     @property
     def outbound_guard(self) -> dict[str, object]:

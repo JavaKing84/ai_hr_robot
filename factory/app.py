@@ -51,6 +51,16 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     configure_middlewares(app)
     include_routers(app)
 
+    @app.get("/livez", tags=["ops"], summary="存活探针（不探库）")
+    async def livez() -> dict[str, str]:
+        """只回答「进程活着没」：不连库、不读外部配置。
+
+        与 ``/health`` 分工：容器编排（compose ``healthcheck``、k8s liveness）
+        用 ``/livez``——库抖一下不应该让编排重启进程，重启救不了数据库；
+        流量摘除/告警才用 ``/health``（探库，503 摘流量）。
+        """
+        return {"status": "alive"}
+
     @app.get("/health", response_model=HealthResponse, tags=["ops"], summary="健康检查")
     async def health(response: Response) -> HealthResponse:
         """健康检查：**真的连一次库**，连不上回 503。

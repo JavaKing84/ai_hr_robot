@@ -46,6 +46,10 @@ _RESUME_SUFFIXES = RESUME_ATTACHMENT_SUFFIXES
 _PARSE_TIMEOUT_SECONDS = 60.0
 #: 解析子进程失败时挂在 ParsedResume.engine 上的标记（用于日志与告警区分）。
 PARSE_FAILED_ENGINE = "subprocess-failed"
+#: 纯文本后缀：与 client.resume_parser.ResumeParser._extract_text 的 text 分支一致。
+#: 这些文件只读文本、不加载 pypdf / python-docx / unstructured 的 C 扩展，
+#: 因此没有段错误风险，不必为每份附件 spawn 一个新解释器。
+_TEXT_ONLY_SUFFIXES = frozenset({".txt", ".md"})
 
 #: 平台显示名的特征。``From: BOSS直聘 <cv@notice.zhipin.com>`` 里的名字不是人名。
 _PLATFORM_NAME_MARKERS = (
@@ -340,7 +344,29 @@ class IngestionService:
         解析器（pypdf / unstructured 的 C 扩展）遇到损坏 PDF 时可能直接段错误或卡死，
         这类失败在主进程里 try/except 兜不住，会让整轮 ``dispatch_cycle`` 一起消失——
         与本项目 I-10「单份失败不影响其他」同一条思路：隔离到子进程，失败只影响这一份。
+
+        例外（2026-11-15 批量导入实测）：``.txt`` / ``.md`` 只走 ``Path.read_text()``，
+        完全没有 C 扩展，隔离收益为零；而 Windows 的 ``spawn`` 每份都要重新 import
+        整个解析栈，实测直调 8.9ms、spawn ~700ms。100 封批量导入里 99% 的时间耗在
+        重复启动解释器上。因此纯文本走主进程解析，二进制格式仍保持子进程隔离。
         """
+        if Path(filename).suffix.lower() in _TEXT_ONLY_SUFFIXES:
+            try:
+                return await self.parser.save_and_parse(data, filename)
+            except Exception as exc:  # noqa: BLE001 - 单份失败不允许中断整轮
+                reason = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "ingest.parse_text_failed",
+                    extra=log_extra(file=filename, reason=reason),
+                )
+                return ParsedResume(
+                    filename=filename,
+                    path="",
+                    text="",
+                    engine=PARSE_FAILED_ENGINE,
+                    warnings=[f"文本简历解析失败（{reason}），已降级为空文本，请人工确认该简历"],
+                )
+
         result = await asyncio.to_thread(
             run_in_subprocess,
             self.parser.save_and_parse,

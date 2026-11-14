@@ -14,6 +14,16 @@ from repository.base import BaseRepository
 class CandidateRepository(BaseRepository[Candidate]):
     model = Candidate
 
+    @staticmethod
+    def _not_deleted():
+        """业务查询统一排除软删除的候选人。
+
+        候选人说「删掉我的简历」后，他不该再出现在简历包、待派发、排期冲突
+        任何一处；但行还在（事件流水与漏斗统计引用它），只能靠每个查询都带上
+        这个条件。集中成一个方法，免得哪次新查询忘了带，删除就成了空话。
+        """
+        return Candidate.deleted_at.is_(None)
+
     async def find_duplicate(self, *, email: str = "", phone: str = "") -> Candidate | None:
         """按「邮箱 + 手机号」找首次记录：任一命中即视为重复投递。"""
         conditions = []
@@ -25,7 +35,7 @@ class CandidateRepository(BaseRepository[Candidate]):
             return None
         result = await self.session.execute(
             select(Candidate)
-            .where(or_(*conditions), Candidate.is_duplicate.is_(False))
+            .where(or_(*conditions), Candidate.is_duplicate.is_(False), self._not_deleted())
             .order_by(Candidate.id)
             .limit(1)
         )
@@ -34,7 +44,7 @@ class CandidateRepository(BaseRepository[Candidate]):
     async def list_by_position(
         self, position_id: int, statuses: Sequence[str] | None = None
     ) -> list[Candidate]:
-        stmt = select(Candidate).where(Candidate.position_id == position_id)
+        stmt = select(Candidate).where(Candidate.position_id == position_id, self._not_deleted())
         if statuses:
             stmt = stmt.where(Candidate.status.in_(list(statuses)))
         stmt = stmt.order_by(Candidate.score.desc(), Candidate.id)
@@ -43,7 +53,9 @@ class CandidateRepository(BaseRepository[Candidate]):
 
     async def list_by_cycle(self, cycle_id: int) -> list[Candidate]:
         result = await self.session.execute(
-            select(Candidate).where(Candidate.cycle_id == cycle_id).order_by(Candidate.id)
+            select(Candidate)
+            .where(Candidate.cycle_id == cycle_id, self._not_deleted())
+            .order_by(Candidate.id)
         )
         return list(result.scalars().all())
 
@@ -64,6 +76,7 @@ class CandidateRepository(BaseRepository[Candidate]):
             .where(
                 Candidate.status == CandidateStatus.SCREENED_PASSED,
                 Candidate.position_id.is_not(None),
+                self._not_deleted(),
             )
             .order_by(Candidate.position_id, Candidate.score.desc(), Candidate.id)
         )
@@ -78,6 +91,7 @@ class CandidateRepository(BaseRepository[Candidate]):
             .where(
                 Candidate.position_id.in_(list(position_ids)),
                 Candidate.status.in_([CandidateStatus.DISPATCHED, CandidateStatus.SUPERVISOR_FEEDBACK]),
+                self._not_deleted(),
             )
             .order_by(Candidate.position_id, Candidate.score.desc())
         )
@@ -94,6 +108,7 @@ class CandidateRepository(BaseRepository[Candidate]):
             .where(
                 Candidate.position_id.in_(list(position_ids)),
                 Candidate.status.in_(list(statuses)),
+                self._not_deleted(),
             )
             .order_by(Candidate.position_id, Candidate.score.desc())
         )
@@ -104,7 +119,9 @@ class CandidateRepository(BaseRepository[Candidate]):
             return []
         result = await self.session.execute(
             select(Candidate).where(
-                Candidate.name.in_(list(names)), Candidate.position_id.in_(list(position_ids))
+                Candidate.name.in_(list(names)),
+                Candidate.position_id.in_(list(position_ids)),
+                self._not_deleted(),
             )
         )
         return list(result.scalars().all())
@@ -112,8 +129,48 @@ class CandidateRepository(BaseRepository[Candidate]):
     async def list_interview_scheduled(self) -> list[Candidate]:
         result = await self.session.execute(
             select(Candidate)
-            .where(Candidate.interview_time.is_not(None))
+            .where(Candidate.interview_time.is_not(None), self._not_deleted())
             .order_by(Candidate.interview_time)
+        )
+        return list(result.scalars().all())
+
+    async def list_interview_conflicts(
+        self,
+        department: str,
+        interview_time,
+        *,
+        exclude_ids: Sequence[int] = (),
+    ) -> list[Candidate]:
+        """同部门、同一时间点、已经排了面试的候选人（排期冲突检测用）。
+
+        冲突争的是**主管的时间**，所以按部门而不是按岗位查。草稿
+        （待确认）也算占坑：HR 一点「确认」它们就真发出去，不能当不存在。
+        """
+        if not department:
+            return []
+        stmt = select(Candidate).where(
+            Candidate.department == department,
+            Candidate.interview_time == interview_time,
+            Candidate.status.in_(
+                [
+                    CandidateStatus.INTERVIEW_NOTIFIED,
+                    CandidateStatus.INTERVIEW_PENDING_CONFIRM,
+                    CandidateStatus.RESCHEDULE_PENDING,
+                ]
+            ),
+            self._not_deleted(),
+        )
+        if exclude_ids:
+            stmt = stmt.where(Candidate.id.notin_(list(exclude_ids)))
+        result = await self.session.execute(stmt.order_by(Candidate.id))
+        return list(result.scalars().all())
+
+    async def list_soft_deleted_before(self, cutoff) -> list[Candidate]:
+        """保留期已到、等待抹除 PII 的软删除记录。"""
+        result = await self.session.execute(
+            select(Candidate)
+            .where(Candidate.deleted_at.is_not(None), Candidate.deleted_at < cutoff)
+            .order_by(Candidate.id)
         )
         return list(result.scalars().all())
 
@@ -125,7 +182,7 @@ class CandidateRepository(BaseRepository[Candidate]):
         cycle_id: int | None = None,
         name: str | None = None,
     ) -> Select[tuple[Candidate]]:
-        stmt = select(Candidate)
+        stmt = select(Candidate).where(self._not_deleted())
         if status:
             stmt = stmt.where(Candidate.status == status)
         if position_code:

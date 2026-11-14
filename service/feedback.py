@@ -654,6 +654,44 @@ class FeedbackService:
                     CandidateStatus.INTERVIEW_NOTIFIED,
                     CandidateStatus.RESCHEDULE_PENDING,
                 )
+                # 排期冲突检测（P1-3）：同部门、同一时间点已经排了别人，就不能照排——
+                # 冲突争的是主管的时间，所以按部门查；待确认的草稿也算占坑，
+                # HR 一点「确认」它们就真发出去。本批次内部多人同一时间不算冲突
+                # （主管一句话约一组人见是常态），只跟库里的既有安排对。
+                # 撞上的不静默、不强排：列进回执的失败段，让主管换时间或先撤回对方。
+                conflicts = await self.candidates.list_interview_conflicts(
+                    position.department,
+                    interview_time,
+                    exclude_ids=[c.id for c in selected],
+                )
+                if conflicts:
+                    clash_names = "、".join(c.name or "未命名" for c in conflicts)
+                    when_text = format_interview_time(interview_time, self.settings.timezone)
+                    failed_items.append(
+                        {
+                            "name": candidate.name or "未命名",
+                            "reason": (
+                                f"{when_text} 已约了 {clash_names}，时间冲突未安排；"
+                                "要重叠请先撤回对方的面试，或给TA换个时间"
+                            ),
+                        }
+                    )
+                    await self.events.record(
+                        "feedback.schedule_conflict",
+                        actor=Actor.ROBOT,
+                        object_type="candidate",
+                        object_id=candidate.id,
+                        from_state=from_state,
+                        to_state=from_state,
+                        detail={
+                            "interview_time": interview_time.isoformat(),
+                            "conflict_with": [c.id for c in conflicts],
+                            "conflict_names": clash_names,
+                            "message_id": message_row.id,
+                        },
+                        note="排期与既有面试冲突，未安排，已在回执中告知主管",
+                    )
+                    continue
                 # 时间没变的重排 = 主管在重复确认，不是改期：不发第二封一样的通知。
                 # 2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收了 3 封。
                 if is_reschedule and candidate.interview_time == interview_time:

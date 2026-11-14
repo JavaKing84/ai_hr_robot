@@ -104,6 +104,47 @@ class IngestResponse(BaseModel):
     message: str = ""
 
 
+class ReconsiderRequest(BaseModel):
+    """HR 把误杀 / 待复核的候选人放回通过名单。
+
+    ``reason`` 只用于事件留痕（谁因为什么改的判断），不参与打分。
+    """
+
+    reason: str = Field(default="", max_length=500, description="改判原因，写进事件流水")
+
+
+class SoftDeleteRequest(BaseModel):
+    """软删除候选人（「把我的简历删掉」这类请求的合规出口）。
+
+    软删除后业务查询全部排除、挂起的面试草稿作废；保留期内可恢复，
+    期满后 purge 抹掉 PII。``reason`` 写进事件流水。
+    """
+
+    reason: str = Field(default="", max_length=500, description="删除原因，写进事件流水")
+
+
+class WithdrawNoticeRequest(BaseModel):
+    """撤回面试通知：草稿直接作废；已发出的补一封撤销邮件（收不回）。"""
+
+    reason: str = Field(default="", max_length=500, description="撤回原因，写进事件流水")
+
+
+class ExportResponse(BaseModel):
+    """候选人数据导出结果：JSON 落 var/exports/，本人数据可携带。"""
+
+    candidate_id: int
+    export_path: str
+    events_count: int
+    messages_count: int
+
+
+class PurgeResponse(BaseModel):
+    """保留期到期记录的抹除结果：行保留、PII 清空、原件删除。"""
+
+    purged: int
+    files_removed: int
+
+
 class IngestTextRequest(BaseModel):
     """手动导入：直接提交简历纯文本（便于联调与测试，不需要真实文件）。"""
 

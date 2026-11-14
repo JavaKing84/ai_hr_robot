@@ -80,6 +80,27 @@ class PositionRepository(BaseRepository[Position]):
                 open_id = None
             if open_id:
                 claimed.add(open_id)
+                # 该号目前挂在**别的**部门主管名下时（早期「所有部门填同一个号」的遗留，
+                # 或 HR 把号从一个人挪给了另一个人）：先清掉旧持有者再落新行。
+                # 不清的话插入/更新撞 ix_supervisors_feishu_open_id 唯一索引，
+                # 整轮同步失败——配置改个归属不该让机器人停摆。
+                # 只动 feishu_open_id（配置的归属）；bound_open_id 是主管自己绑的，不碰。
+                stale_holders = await self.session.execute(
+                    select(Supervisor).where(
+                        Supervisor.feishu_open_id == open_id,
+                        Supervisor.code != code,
+                    )
+                )
+                for stale in stale_holders.scalars().all():
+                    stale.feishu_open_id = None
+                    logger.warning(
+                        "config.supervisor_open_id_reassigned",
+                        extra=log_extra(
+                            open_id=f"…{open_id[-6:]}",
+                            moved_from=stale.code,
+                            moved_to=code,
+                        ),
+                    )
 
             existing_supervisor = await self.session.execute(
                 select(Supervisor).where(Supervisor.code == code)

@@ -23,11 +23,16 @@ from schema.candidate import (
     CandidateListResponse,
     CandidateRead,
     EventRead,
+    ExportResponse,
     IngestResponse,
     IngestTextRequest,
     MessageRead,
     PositionRead,
+    PurgeResponse,
+    ReconsiderRequest,
     RunCycleResponse,
+    SoftDeleteRequest,
+    WithdrawNoticeRequest,
 )
 from service.reporting import ReportingService
 
@@ -100,6 +105,118 @@ async def get_candidate(candidate_id: int, services: Services = Depends(get_serv
     if candidate is None:
         raise NotFoundError(f"候选人 {candidate_id} 不存在")
     return CandidateRead.from_model(candidate, services.container.settings.timezone)
+
+
+@router.post(
+    "/candidates/{candidate_id}/reconsider",
+    response_model=CandidateRead,
+    summary="把误杀 / 待复核的候选人放回通过名单",
+)
+async def reconsider_candidate(
+    candidate_id: int,
+    payload: ReconsiderRequest | None = None,
+    services: Services = Depends(get_services),
+) -> CandidateRead:
+    """HR 改判入口：只改状态 + 留痕，不触发发送。
+
+    下一轮闭环派发时，这个人会随简历包一起发给主管（派发按状态取人，不看轮次）。
+    """
+    candidate = await services.orchestrator.reconsider_candidate(
+        candidate_id, reason=(payload.reason if payload else "")
+    )
+    return CandidateRead.from_model(candidate, services.container.settings.timezone)
+
+
+@router.delete(
+    "/candidates/{candidate_id}",
+    response_model=CandidateRead,
+    summary="软删除候选人（合规出口，保留期后抹除）",
+)
+async def soft_delete_candidate(
+    candidate_id: int,
+    payload: SoftDeleteRequest | None = None,
+    services: Services = Depends(get_services),
+) -> CandidateRead:
+    """「把我的简历删掉」的合规处理：软删除而非物理删行。
+
+    事件流水、漏斗统计都引用主键，物理删除等于抹掉留痕；软删除后
+    业务查询自动排除、挂起的面试草稿一并作废。保留期内可 restore。
+    """
+    candidate = await services.privacy.soft_delete(
+        candidate_id, reason=(payload.reason if payload else "")
+    )
+    return CandidateRead.from_model(candidate, services.container.settings.timezone)
+
+
+@router.post(
+    "/candidates/{candidate_id}/restore",
+    response_model=CandidateRead,
+    summary="恢复软删除的候选人",
+)
+async def restore_candidate(
+    candidate_id: int, services: Services = Depends(get_services)
+) -> CandidateRead:
+    candidate = await services.privacy.restore(candidate_id)
+    return CandidateRead.from_model(candidate, services.container.settings.timezone)
+
+
+@router.get(
+    "/candidates/{candidate_id}/export",
+    response_model=ExportResponse,
+    summary="导出候选人全部数据（JSON，落 var/exports/）",
+)
+async def export_candidate(
+    candidate_id: int, services: Services = Depends(get_services)
+) -> ExportResponse:
+    """「把我的数据还给我」的出口：结构化字段 + 事件流水 + 收发记录。
+
+    含软删除的记录也照导——本人要自己的数据，删了也得给。
+    """
+    payload, path = await services.privacy.export_candidate(candidate_id)
+    return ExportResponse(
+        candidate_id=candidate_id,
+        export_path=str(path),
+        events_count=len(payload["events"]),
+        messages_count=len(payload["messages"]),
+    )
+
+
+@router.post(
+    "/candidates/{candidate_id}/withdraw-notice",
+    response_model=CandidateRead,
+    summary="撤回面试通知（草稿作废 / 已发的补撤销邮件）",
+)
+async def withdraw_notice(
+    candidate_id: int,
+    payload: WithdrawNoticeRequest | None = None,
+    services: Services = Depends(get_services),
+) -> CandidateRead:
+    """发错了时间、招错了人时的补救。
+
+    - 草稿（还没确认发送）：直接作废，候选人全程无感知；
+    - 已发出：SMTP 收不回，同线程补一封撤销邮件；撤销邮件发不出去
+      则保持原状态，绝不出现「候选人以为有效、系统当他没约」。
+    """
+    candidate = await services.orchestrator.withdraw_interview_notice(
+        candidate_id, reason=(payload.reason if payload else "")
+    )
+    return CandidateRead.from_model(candidate, services.container.settings.timezone)
+
+
+@router.post(
+    "/privacy/purge",
+    response_model=PurgeResponse,
+    summary="抹除保留期已到的软删除记录（PII + 简历原件）",
+)
+async def purge_expired(services: Services = Depends(get_services)) -> PurgeResponse:
+    """手动触发一次保留期清理；幂等，可重复执行。
+
+    只动「已软删除且超过 candidate_retention_days」的记录。
+    """
+    result = await services.privacy.purge_expired()
+    return PurgeResponse(
+        purged=result["purged"], files_removed=result["files_removed"]
+    )
 
 
 @router.get("/candidates/{candidate_id}/events", response_model=list[EventRead], summary="候选人事件流水")

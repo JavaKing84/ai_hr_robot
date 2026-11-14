@@ -36,6 +36,7 @@ from service.inbound_email import InboundEmailService
 from service.ingestion import IngestionService
 from service.notification import NotificationService
 from service.orchestrator import Orchestrator
+from service.privacy import PrivacyService
 from service.screening import ScreeningService
 
 logger = get_logger(__name__)
@@ -120,6 +121,7 @@ class Services:
     feedback: FeedbackService
     inbound: InboundEmailService
     orchestrator: Orchestrator
+    privacy: PrivacyService
     #: 接口层直接查留痕用的只读仓库（避免为了一个查询再包一层 service）
     messages: MessageRepository
     events: EventRepository
@@ -185,6 +187,7 @@ def build_services(session: AsyncSession, container: Container | None = None) ->
         inbound=inbound,
         container=container,
     )
+    privacy = PrivacyService(session, settings)
     return Services(
         session=session,
         container=container,
@@ -196,6 +199,7 @@ def build_services(session: AsyncSession, container: Container | None = None) ->
         feedback=feedback,
         inbound=inbound,
         orchestrator=orchestrator,
+        privacy=privacy,
         messages=MessageRepository(session),
         events=EventRepository(session),
         candidates=CandidateRepository(session),

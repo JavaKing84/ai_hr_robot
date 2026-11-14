@@ -1,0 +1,379 @@
+==============================================================================
+ 批量导入压测：100 封邮件 → hr_ai_robot_bulk
+ 库：postgresql+asyncpg://postgres:mxc808808@localhost:5432/hr_ai_robot_bulk
+ 邮件模式：mock ｜ LLM：off（纯规则抽取）
+ 解析策略：LEGACY（所有格式一律 spawn 子进程）
+==============================================================================
+{"ts": "2026-11-14T19:05:22.312+00:00", "level": "INFO", "logger": "service.orchestrator", "request_id": "-", "message": "config.synced", "positions_created": 5, "positions_updated": 0, "positions_deactivated": 0, "supervisor_conflicts": 0, "supervisors_created": 3, "supervisors_updated": 0}
+配置同步：{'positions_created': 5, 'positions_updated': 0, 'positions_deactivated': 0, 'supervisor_conflicts': 0, 'supervisors_created': 3, 'supervisors_updated': 0}
+
+{"ts": "2026-11-14T19:05:22.319+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk000@example.com", "subject": "应聘高级后端工程师-批量候选000"}
+{"ts": "2026-11-14T19:05:23.534+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030523-5096ff-批量候选000-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:23.697+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 1, "position": "backend_senior", "score": 63.33, "passed": true}
+[001] new             handled=True  created=1 dup=0 1386.0ms
+{"ts": "2026-11-14T19:05:23.701+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk001@example.com", "subject": "应聘高级后端工程师-批量候选001"}
+{"ts": "2026-11-14T19:05:24.909+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030524-8a6bcc-批量候选001-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:25.041+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 2, "position": "backend_senior", "score": 63.33, "passed": true}
+[002] new             handled=True  created=1 dup=0 1344.6ms
+{"ts": "2026-11-14T19:05:25.046+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk002@example.com", "subject": "应聘高级后端工程师-批量候选002"}
+{"ts": "2026-11-14T19:05:26.226+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030526-518816-批量候选002-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:26.356+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 3, "position": "backend_senior", "score": 63.33, "passed": true}
+[003] new             handled=True  created=1 dup=0 1314.4ms
+{"ts": "2026-11-14T19:05:26.359+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk003@example.com", "subject": "应聘高级后端工程师-批量候选003"}
+{"ts": "2026-11-14T19:05:27.557+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030527-407603-批量候选003-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:27.682+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 4, "position": "backend_senior", "score": 63.33, "passed": true}
+[004] new             handled=True  created=1 dup=0 1325.8ms
+{"ts": "2026-11-14T19:05:27.685+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk004@example.com", "subject": "应聘高级后端工程师-批量候选004"}
+{"ts": "2026-11-14T19:05:28.852+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030528-6f938e-批量候选004-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:28.983+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 5, "position": "backend_senior", "score": 63.33, "passed": true}
+[005] new             handled=True  created=1 dup=0 1300.9ms
+{"ts": "2026-11-14T19:05:28.988+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk005@example.com", "subject": "应聘高级后端工程师-批量候选005"}
+{"ts": "2026-11-14T19:05:30.179+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030530-8c6bf1-批量候选005-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:30.312+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 6, "position": "backend_senior", "score": 63.33, "passed": true}
+[006] new             handled=True  created=1 dup=0 1329.3ms
+{"ts": "2026-11-14T19:05:30.316+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk006@example.com", "subject": "应聘高级后端工程师-批量候选006"}
+{"ts": "2026-11-14T19:05:31.543+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030531-6457fd-批量候选006-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:31.689+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 7, "position": "backend_senior", "score": 63.33, "passed": true}
+[007] new             handled=True  created=1 dup=0 1377.6ms
+{"ts": "2026-11-14T19:05:31.692+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk007@example.com", "subject": "应聘高级后端工程师-批量候选007"}
+{"ts": "2026-11-14T19:05:32.898+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030532-5d1b69-批量候选007-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:33.025+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 8, "position": "backend_senior", "score": 63.33, "passed": true}
+[008] new             handled=True  created=1 dup=0 1336.9ms
+{"ts": "2026-11-14T19:05:33.031+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk008@example.com", "subject": "应聘高级后端工程师-批量候选008"}
+{"ts": "2026-11-14T19:05:34.213+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030534-92c708-批量候选008-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:34.344+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 9, "position": "backend_senior", "score": 63.33, "passed": true}
+[009] new             handled=True  created=1 dup=0 1317.3ms
+{"ts": "2026-11-14T19:05:34.348+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk009@example.com", "subject": "应聘高级后端工程师-批量候选009"}
+{"ts": "2026-11-14T19:05:35.525+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030535-384e32-批量候选009-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:35.652+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 10, "position": "backend_senior", "score": 63.33, "passed": true}
+[010] new             handled=True  created=1 dup=0 1308.1ms
+{"ts": "2026-11-14T19:05:35.656+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk010@example.com", "subject": "应聘高级后端工程师-批量候选010"}
+{"ts": "2026-11-14T19:05:36.810+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030536-8b08ff-批量候选010-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:36.940+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 11, "position": "backend_senior", "score": 63.33, "passed": true}
+[011] new             handled=True  created=1 dup=0 1288.3ms
+{"ts": "2026-11-14T19:05:36.944+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk011@example.com", "subject": "应聘高级后端工程师-批量候选011"}
+{"ts": "2026-11-14T19:05:38.125+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030538-d0f76e-批量候选011-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:38.247+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 12, "position": "backend_senior", "score": 63.33, "passed": true}
+[012] new             handled=True  created=1 dup=0 1307.7ms
+{"ts": "2026-11-14T19:05:38.252+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk012@example.com", "subject": "应聘高级后端工程师-批量候选012"}
+{"ts": "2026-11-14T19:05:39.442+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030539-cc6ab5-批量候选012-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:39.576+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 13, "position": "backend_senior", "score": 63.33, "passed": true}
+[013] new             handled=True  created=1 dup=0 1328.3ms
+{"ts": "2026-11-14T19:05:39.580+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk013@example.com", "subject": "应聘高级后端工程师-批量候选013"}
+{"ts": "2026-11-14T19:05:40.770+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030540-6584b1-批量候选013-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:40.904+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 14, "position": "backend_senior", "score": 63.33, "passed": true}
+[014] new             handled=True  created=1 dup=0 1327.5ms
+{"ts": "2026-11-14T19:05:40.906+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk014@example.com", "subject": "应聘高级后端工程师-批量候选014"}
+{"ts": "2026-11-14T19:05:42.101+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030542-eb8177-批量候选014-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:42.226+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 15, "position": "backend_senior", "score": 63.33, "passed": true}
+[015] new             handled=True  created=1 dup=0 1324.0ms
+{"ts": "2026-11-14T19:05:42.232+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk015@example.com", "subject": "应聘高级后端工程师-批量候选015"}
+{"ts": "2026-11-14T19:05:43.440+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030543-754a20-批量候选015-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:43.564+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 16, "position": "backend_senior", "score": 63.33, "passed": true}
+[016] new             handled=True  created=1 dup=0 1336.3ms
+{"ts": "2026-11-14T19:05:43.566+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk016@example.com", "subject": "应聘高级后端工程师-批量候选016"}
+{"ts": "2026-11-14T19:05:44.758+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030544-0a446e-批量候选016-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:44.860+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 17, "position": "backend_senior", "score": 63.33, "passed": true}
+[017] new             handled=True  created=1 dup=0 1295.0ms
+{"ts": "2026-11-14T19:05:44.862+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk017@example.com", "subject": "应聘高级后端工程师-批量候选017"}
+{"ts": "2026-11-14T19:05:46.048+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030546-fec181-批量候选017-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:46.175+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 18, "position": "backend_senior", "score": 63.33, "passed": true}
+[018] new             handled=True  created=1 dup=0 1315.7ms
+{"ts": "2026-11-14T19:05:46.179+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk018@example.com", "subject": "应聘高级后端工程师-批量候选018"}
+{"ts": "2026-11-14T19:05:47.371+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030547-b7f247-批量候选018-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:47.502+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 19, "position": "backend_senior", "score": 63.33, "passed": true}
+[019] new             handled=True  created=1 dup=0 1329.1ms
+{"ts": "2026-11-14T19:05:47.508+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk019@example.com", "subject": "应聘高级后端工程师-批量候选019"}
+{"ts": "2026-11-14T19:05:48.724+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030548-11d338-批量候选019-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:48.853+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 20, "position": "backend_senior", "score": 63.33, "passed": true}
+[020] new             handled=True  created=1 dup=0 1349.7ms
+{"ts": "2026-11-14T19:05:48.857+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk020@example.com", "subject": "应聘高级后端工程师-批量候选020"}
+{"ts": "2026-11-14T19:05:50.058+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030550-b03a3b-批量候选020-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:50.203+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 21, "position": "backend_senior", "score": 63.33, "passed": true}
+[021] new             handled=True  created=1 dup=0 1348.6ms
+{"ts": "2026-11-14T19:05:50.207+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk021@example.com", "subject": "应聘高级后端工程师-批量候选021"}
+{"ts": "2026-11-14T19:05:51.402+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030551-9dc5a4-批量候选021-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:51.530+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 22, "position": "backend_senior", "score": 63.33, "passed": true}
+[022] new             handled=True  created=1 dup=0 1327.4ms
+{"ts": "2026-11-14T19:05:51.534+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk022@example.com", "subject": "应聘高级后端工程师-批量候选022"}
+{"ts": "2026-11-14T19:05:52.738+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030552-bf6e55-批量候选022-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:52.870+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 23, "position": "backend_senior", "score": 63.33, "passed": true}
+[023] new             handled=True  created=1 dup=0 1340.6ms
+{"ts": "2026-11-14T19:05:52.873+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk023@example.com", "subject": "应聘高级后端工程师-批量候选023"}
+{"ts": "2026-11-14T19:05:54.071+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030554-2c3c5d-批量候选023-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:54.201+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 24, "position": "backend_senior", "score": 63.33, "passed": true}
+[024] new             handled=True  created=1 dup=0 1330.1ms
+{"ts": "2026-11-14T19:05:54.203+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk024@example.com", "subject": "应聘高级后端工程师-批量候选024"}
+{"ts": "2026-11-14T19:05:55.384+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030555-bb0afb-批量候选024-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:55.509+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 25, "position": "backend_senior", "score": 63.33, "passed": true}
+[025] new             handled=True  created=1 dup=0 1309.4ms
+{"ts": "2026-11-14T19:05:55.513+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk025@example.com", "subject": "应聘高级后端工程师-批量候选025"}
+{"ts": "2026-11-14T19:05:56.706+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030556-414144-批量候选025-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:56.835+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 26, "position": "backend_senior", "score": 63.33, "passed": true}
+[026] new             handled=True  created=1 dup=0 1325.4ms
+{"ts": "2026-11-14T19:05:56.839+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk026@example.com", "subject": "应聘高级后端工程师-批量候选026"}
+{"ts": "2026-11-14T19:05:58.047+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030558-4a504b-批量候选026-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:58.188+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 27, "position": "backend_senior", "score": 63.33, "passed": true}
+[027] new             handled=True  created=1 dup=0 1352.5ms
+{"ts": "2026-11-14T19:05:58.192+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk027@example.com", "subject": "应聘高级后端工程师-批量候选027"}
+{"ts": "2026-11-14T19:05:59.397+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030559-db1910-批量候选027-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:05:59.526+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 28, "position": "backend_senior", "score": 63.33, "passed": true}
+[028] new             handled=True  created=1 dup=0 1339.0ms
+{"ts": "2026-11-14T19:05:59.528+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk028@example.com", "subject": "应聘高级后端工程师-批量候选028"}
+{"ts": "2026-11-14T19:06:00.772+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030600-641c16-批量候选028-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:00.909+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 29, "position": "backend_senior", "score": 63.33, "passed": true}
+[029] new             handled=True  created=1 dup=0 1381.7ms
+{"ts": "2026-11-14T19:06:00.911+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk029@example.com", "subject": "应聘高级后端工程师-批量候选029"}
+{"ts": "2026-11-14T19:06:02.124+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030602-c0be7b-批量候选029-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:02.257+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 30, "position": "backend_senior", "score": 63.33, "passed": true}
+[030] new             handled=True  created=1 dup=0 1350.4ms
+{"ts": "2026-11-14T19:06:02.263+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk030@example.com", "subject": "应聘高级后端工程师-批量候选030"}
+{"ts": "2026-11-14T19:06:03.466+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030603-d4a808-批量候选030-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:03.607+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 31, "position": "backend_senior", "score": 63.33, "passed": true}
+[031] new             handled=True  created=1 dup=0 1348.3ms
+{"ts": "2026-11-14T19:06:03.610+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk031@example.com", "subject": "应聘高级后端工程师-批量候选031"}
+{"ts": "2026-11-14T19:06:04.825+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030604-8e0a53-批量候选031-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:04.951+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 32, "position": "backend_senior", "score": 63.33, "passed": true}
+[032] new             handled=True  created=1 dup=0 1344.0ms
+{"ts": "2026-11-14T19:06:04.954+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk032@example.com", "subject": "应聘高级后端工程师-批量候选032"}
+{"ts": "2026-11-14T19:06:06.139+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030606-c3d537-批量候选032-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:06.264+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 33, "position": "backend_senior", "score": 63.33, "passed": true}
+[033] new             handled=True  created=1 dup=0 1313.0ms
+{"ts": "2026-11-14T19:06:06.268+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk033@example.com", "subject": "应聘高级后端工程师-批量候选033"}
+{"ts": "2026-11-14T19:06:07.465+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030607-38f63d-批量候选033-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:07.555+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 34, "position": "backend_senior", "score": 63.33, "passed": true}
+[034] new             handled=True  created=1 dup=0 1293.6ms
+{"ts": "2026-11-14T19:06:07.561+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk034@example.com", "subject": "应聘高级后端工程师-批量候选034"}
+{"ts": "2026-11-14T19:06:08.756+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030608-fefb77-批量候选034-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:08.885+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 35, "position": "backend_senior", "score": 63.33, "passed": true}
+[035] new             handled=True  created=1 dup=0 1326.6ms
+{"ts": "2026-11-14T19:06:08.888+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk035@example.com", "subject": "应聘高级后端工程师-批量候选035"}
+{"ts": "2026-11-14T19:06:10.089+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030610-476547-批量候选035-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:10.215+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 36, "position": "backend_senior", "score": 63.33, "passed": true}
+[036] new             handled=True  created=1 dup=0 1330.5ms
+{"ts": "2026-11-14T19:06:10.219+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk036@example.com", "subject": "应聘高级后端工程师-批量候选036"}
+{"ts": "2026-11-14T19:06:11.407+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030611-f9b745-批量候选036-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:11.536+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 37, "position": "backend_senior", "score": 63.33, "passed": true}
+[037] new             handled=True  created=1 dup=0 1320.9ms
+{"ts": "2026-11-14T19:06:11.539+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk037@example.com", "subject": "应聘高级后端工程师-批量候选037"}
+{"ts": "2026-11-14T19:06:12.741+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030612-50ee7a-批量候选037-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:12.837+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 38, "position": "backend_senior", "score": 63.33, "passed": true}
+[038] new             handled=True  created=1 dup=0 1300.8ms
+{"ts": "2026-11-14T19:06:12.839+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk038@example.com", "subject": "应聘高级后端工程师-批量候选038"}
+{"ts": "2026-11-14T19:06:14.055+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030614-2e4d1e-批量候选038-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:14.152+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 39, "position": "backend_senior", "score": 63.33, "passed": true}
+[039] new             handled=True  created=1 dup=0 1317.6ms
+{"ts": "2026-11-14T19:06:14.158+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk039@example.com", "subject": "应聘高级后端工程师-批量候选039"}
+{"ts": "2026-11-14T19:06:15.392+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030615-4b578e-批量候选039-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:15.497+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 40, "position": "backend_senior", "score": 63.33, "passed": true}
+[040] new             handled=True  created=1 dup=0 1342.0ms
+{"ts": "2026-11-14T19:06:15.499+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk040@example.com", "subject": "应聘高级后端工程师-批量候选040"}
+{"ts": "2026-11-14T19:06:16.686+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030616-84e3f0-批量候选040-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:16.782+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 41, "position": "backend_senior", "score": 63.33, "passed": true}
+[041] new             handled=True  created=1 dup=0 1284.8ms
+{"ts": "2026-11-14T19:06:16.786+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk041@example.com", "subject": "应聘高级后端工程师-批量候选041"}
+{"ts": "2026-11-14T19:06:17.984+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030617-267fce-批量候选041-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:18.120+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 42, "position": "backend_senior", "score": 63.33, "passed": true}
+[042] new             handled=True  created=1 dup=0 1338.8ms
+{"ts": "2026-11-14T19:06:18.123+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk042@example.com", "subject": "应聘高级后端工程师-批量候选042"}
+{"ts": "2026-11-14T19:06:19.320+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030619-a410ab-批量候选042-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:19.442+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 43, "position": "backend_senior", "score": 63.33, "passed": true}
+[043] new             handled=True  created=1 dup=0 1323.3ms
+{"ts": "2026-11-14T19:06:19.447+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk043@example.com", "subject": "应聘高级后端工程师-批量候选043"}
+{"ts": "2026-11-14T19:06:20.641+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030620-5bd091-批量候选043-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:20.769+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 44, "position": "backend_senior", "score": 63.33, "passed": true}
+[044] new             handled=True  created=1 dup=0 1326.1ms
+{"ts": "2026-11-14T19:06:20.772+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk044@example.com", "subject": "应聘高级后端工程师-批量候选044"}
+{"ts": "2026-11-14T19:06:21.948+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030621-f20bbf-批量候选044-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:22.074+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 45, "position": "backend_senior", "score": 63.33, "passed": true}
+[045] new             handled=True  created=1 dup=0 1304.8ms
+{"ts": "2026-11-14T19:06:22.078+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk045@example.com", "subject": "应聘高级后端工程师-批量候选045"}
+{"ts": "2026-11-14T19:06:23.289+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030623-f3f107-批量候选045-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:23.414+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 46, "position": "backend_senior", "score": 63.33, "passed": true}
+[046] new             handled=True  created=1 dup=0 1342.0ms
+{"ts": "2026-11-14T19:06:23.419+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk046@example.com", "subject": "应聘高级后端工程师-批量候选046"}
+{"ts": "2026-11-14T19:06:24.612+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030624-a3ae18-批量候选046-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:24.752+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 47, "position": "backend_senior", "score": 63.33, "passed": true}
+[047] new             handled=True  created=1 dup=0 1335.5ms
+{"ts": "2026-11-14T19:06:24.755+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk047@example.com", "subject": "应聘高级后端工程师-批量候选047"}
+{"ts": "2026-11-14T19:06:25.973+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030625-008f06-批量候选047-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:26.070+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 48, "position": "backend_senior", "score": 63.33, "passed": true}
+[048] new             handled=True  created=1 dup=0 1318.8ms
+{"ts": "2026-11-14T19:06:26.073+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk048@example.com", "subject": "应聘高级后端工程师-批量候选048"}
+{"ts": "2026-11-14T19:06:27.289+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030627-b850a3-批量候选048-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:27.420+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 49, "position": "backend_senior", "score": 63.33, "passed": true}
+[049] new             handled=True  created=1 dup=0 1350.1ms
+{"ts": "2026-11-14T19:06:27.424+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk049@example.com", "subject": "应聘高级后端工程师-批量候选049"}
+{"ts": "2026-11-14T19:06:28.629+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030628-100930-批量候选049-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:28.761+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 50, "position": "backend_senior", "score": 63.33, "passed": true}
+[050] new             handled=True  created=1 dup=0 1342.1ms
+{"ts": "2026-11-14T19:06:28.766+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk050@example.com", "subject": "应聘高级后端工程师-批量候选050"}
+{"ts": "2026-11-14T19:06:29.948+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030629-129704-批量候选050-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:30.090+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 51, "position": "backend_senior", "score": 63.33, "passed": true}
+[051] new             handled=True  created=1 dup=0 1327.6ms
+{"ts": "2026-11-14T19:06:30.094+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk051@example.com", "subject": "应聘高级后端工程师-批量候选051"}
+{"ts": "2026-11-14T19:06:31.312+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030631-86abee-批量候选051-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:31.441+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 52, "position": "backend_senior", "score": 63.33, "passed": true}
+[052] new             handled=True  created=1 dup=0 1351.9ms
+{"ts": "2026-11-14T19:06:31.447+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk052@example.com", "subject": "应聘高级后端工程师-批量候选052"}
+{"ts": "2026-11-14T19:06:32.635+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030632-36d161-批量候选052-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:32.729+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 53, "position": "backend_senior", "score": 63.33, "passed": true}
+[053] new             handled=True  created=1 dup=0 1286.6ms
+{"ts": "2026-11-14T19:06:32.733+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk053@example.com", "subject": "应聘高级后端工程师-批量候选053"}
+{"ts": "2026-11-14T19:06:33.933+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030633-81fd78-批量候选053-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:34.058+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 54, "position": "backend_senior", "score": 63.33, "passed": true}
+[054] new             handled=True  created=1 dup=0 1329.9ms
+{"ts": "2026-11-14T19:06:34.063+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk054@example.com", "subject": "应聘高级后端工程师-批量候选054"}
+{"ts": "2026-11-14T19:06:35.306+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030635-bb6936-批量候选054-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:35.428+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 55, "position": "backend_senior", "score": 63.33, "passed": true}
+[055] new             handled=True  created=1 dup=0 1369.4ms
+{"ts": "2026-11-14T19:06:35.431+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk055@example.com", "subject": "应聘高级后端工程师-批量候选055"}
+{"ts": "2026-11-14T19:06:36.718+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030636-d0c664-批量候选055-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:36.863+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 56, "position": "backend_senior", "score": 63.33, "passed": true}
+[056] new             handled=True  created=1 dup=0 1437.4ms
+{"ts": "2026-11-14T19:06:36.869+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk056@example.com", "subject": "应聘高级后端工程师-批量候选056"}
+{"ts": "2026-11-14T19:06:38.908+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030638-99781c-批量候选056-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:39.011+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 57, "position": "backend_senior", "score": 63.33, "passed": true}
+[057] new             handled=True  created=1 dup=0 2145.7ms
+{"ts": "2026-11-14T19:06:39.015+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk057@example.com", "subject": "应聘高级后端工程师-批量候选057"}
+{"ts": "2026-11-14T19:06:40.245+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030640-408504-批量候选057-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:40.381+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 58, "position": "backend_senior", "score": 63.33, "passed": true}
+[058] new             handled=True  created=1 dup=0 1369.1ms
+{"ts": "2026-11-14T19:06:40.384+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk058@example.com", "subject": "应聘高级后端工程师-批量候选058"}
+{"ts": "2026-11-14T19:06:41.611+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030641-e832c5-批量候选058-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:41.752+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 59, "position": "backend_senior", "score": 63.33, "passed": true}
+[059] new             handled=True  created=1 dup=0 1371.4ms
+{"ts": "2026-11-14T19:06:41.755+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk059@example.com", "subject": "应聘高级后端工程师-批量候选059"}
+{"ts": "2026-11-14T19:06:43.020+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030643-9cc8e0-批量候选059-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+{"ts": "2026-11-14T19:06:43.147+00:00", "level": "INFO", "logger": "service.ingestion", "request_id": "-", "message": "ingest.candidate", "candidate_id": 60, "position": "backend_senior", "score": 63.33, "passed": true}
+[060] new             handled=True  created=1 dup=0 1395.7ms
+{"ts": "2026-11-14T19:06:43.150+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-000-7212b64f@example.com>", "subject": "应聘高级后端工程师-批量候选000"}
+[061] exact_dup       handled=False created=0 dup=0    2.9ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.152+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-001-a373022b@example.com>", "subject": "应聘高级后端工程师-批量候选001"}
+[062] exact_dup       handled=False created=0 dup=0    0.9ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.152+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-002-34b45f62@example.com>", "subject": "应聘高级后端工程师-批量候选002"}
+[063] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.153+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-003-1cc78a91@example.com>", "subject": "应聘高级后端工程师-批量候选003"}
+[064] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.154+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-004-edc127b7@example.com>", "subject": "应聘高级后端工程师-批量候选004"}
+[065] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.154+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-005-2ce45738@example.com>", "subject": "应聘高级后端工程师-批量候选005"}
+[066] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.154+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-006-abdf7841@example.com>", "subject": "应聘高级后端工程师-批量候选006"}
+[067] exact_dup       handled=False created=0 dup=0    0.8ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.154+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-007-4545c10c@example.com>", "subject": "应聘高级后端工程师-批量候选007"}
+[068] exact_dup       handled=False created=0 dup=0    0.8ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.157+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-008-bf74f06c@example.com>", "subject": "应聘高级后端工程师-批量候选008"}
+[069] exact_dup       handled=False created=0 dup=0    1.3ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.157+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-009-8193a4ad@example.com>", "subject": "应聘高级后端工程师-批量候选009"}
+[070] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.158+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-010-339becd0@example.com>", "subject": "应聘高级后端工程师-批量候选010"}
+[071] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.159+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-011-d7d91db4@example.com>", "subject": "应聘高级后端工程师-批量候选011"}
+[072] exact_dup       handled=False created=0 dup=0    0.6ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.160+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-012-d1a5037b@example.com>", "subject": "应聘高级后端工程师-批量候选012"}
+[073] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.160+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-013-137f5bb8@example.com>", "subject": "应聘高级后端工程师-批量候选013"}
+[074] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.161+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-014-45a6d62e@example.com>", "subject": "应聘高级后端工程师-批量候选014"}
+[075] exact_dup       handled=False created=0 dup=0    0.8ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.161+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-015-345dc636@example.com>", "subject": "应聘高级后端工程师-批量候选015"}
+[076] exact_dup       handled=False created=0 dup=0    0.8ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.161+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-016-ce6921ef@example.com>", "subject": "应聘高级后端工程师-批量候选016"}
+[077] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.164+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-017-a9ac21d8@example.com>", "subject": "应聘高级后端工程师-批量候选017"}
+[078] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.164+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-018-b4dbfbe1@example.com>", "subject": "应聘高级后端工程师-批量候选018"}
+[079] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.165+00:00", "level": "INFO", "logger": "service.inbound_email", "request_id": "-", "message": "inbound.duplicate_skipped", "message_id": "<bulk-019-9e15bb57@example.com>", "subject": "应聘高级后端工程师-批量候选019"}
+[080] exact_dup       handled=False created=0 dup=0    0.7ms  重复邮件（Message-ID 已处理）
+{"ts": "2026-11-14T19:06:43.166+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk000@example.com", "subject": "应聘高级后端工程师-批量候选000（补发）"}
+{"ts": "2026-11-14T19:06:44.358+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030644-560ff0-批量候选000-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[081] repost          handled=True  created=0 dup=1 1337.0ms
+{"ts": "2026-11-14T19:06:44.505+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk001@example.com", "subject": "应聘高级后端工程师-批量候选001（补发）"}
+{"ts": "2026-11-14T19:06:45.723+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030645-a47551-批量候选001-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[082] repost          handled=True  created=0 dup=1 1342.8ms
+{"ts": "2026-11-14T19:06:45.847+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk002@example.com", "subject": "应聘高级后端工程师-批量候选002（补发）"}
+{"ts": "2026-11-14T19:06:47.055+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030647-12d7a3-批量候选002-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[083] repost          handled=True  created=0 dup=1 1337.9ms
+{"ts": "2026-11-14T19:06:47.185+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk003@example.com", "subject": "应聘高级后端工程师-批量候选003（补发）"}
+{"ts": "2026-11-14T19:06:48.397+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030648-72f798-批量候选003-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[084] repost          handled=True  created=0 dup=1 1341.8ms
+{"ts": "2026-11-14T19:06:48.527+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk004@example.com", "subject": "应聘高级后端工程师-批量候选004（补发）"}
+{"ts": "2026-11-14T19:06:49.730+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030649-de35c5-批量候选004-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[085] repost          handled=True  created=0 dup=1 1333.3ms
+{"ts": "2026-11-14T19:06:49.861+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk005@example.com", "subject": "应聘高级后端工程师-批量候选005（补发）"}
+{"ts": "2026-11-14T19:06:51.072+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030651-9a0bd7-批量候选005-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[086] repost          handled=True  created=0 dup=1 1342.1ms
+{"ts": "2026-11-14T19:06:51.202+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk006@example.com", "subject": "应聘高级后端工程师-批量候选006（补发）"}
+{"ts": "2026-11-14T19:06:52.472+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030652-7900f6-批量候选006-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[087] repost          handled=True  created=0 dup=1 1403.5ms
+{"ts": "2026-11-14T19:06:52.604+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk007@example.com", "subject": "应聘高级后端工程师-批量候选007（补发）"}
+{"ts": "2026-11-14T19:06:53.861+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030653-5b9a61-批量候选007-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[088] repost          handled=True  created=0 dup=1 1385.7ms
+{"ts": "2026-11-14T19:06:53.992+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk008@example.com", "subject": "应聘高级后端工程师-批量候选008（补发）"}
+{"ts": "2026-11-14T19:06:55.233+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030655-f5a433-批量候选008-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[089] repost          handled=True  created=0 dup=1 1332.9ms
+{"ts": "2026-11-14T19:06:55.326+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk009@example.com", "subject": "应聘高级后端工程师-批量候选009（补发）"}
+{"ts": "2026-11-14T19:06:56.539+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030656-8d44f8-批量候选009-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[090] repost          handled=True  created=0 dup=1 1341.8ms
+{"ts": "2026-11-14T19:06:56.666+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk010@example.com", "subject": "应聘数据平台工程师-批量候选010"}
+{"ts": "2026-11-14T19:06:57.916+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030657-7224f1-批量候选010-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[091] switch_position handled=True  created=0 dup=1 1385.7ms
+{"ts": "2026-11-14T19:06:58.053+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk011@example.com", "subject": "应聘数据平台工程师-批量候选011"}
+{"ts": "2026-11-14T19:06:59.321+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030659-8852db-批量候选011-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[092] switch_position handled=True  created=0 dup=1 1403.9ms
+{"ts": "2026-11-14T19:06:59.457+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk012@example.com", "subject": "应聘数据平台工程师-批量候选012"}
+{"ts": "2026-11-14T19:07:00.679+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030700-7aa1d7-批量候选012-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[093] switch_position handled=True  created=0 dup=1 1364.1ms
+{"ts": "2026-11-14T19:07:00.821+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk013@example.com", "subject": "应聘数据平台工程师-批量候选013"}
+{"ts": "2026-11-14T19:07:02.120+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030702-1c32a7-批量候选013-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[094] switch_position handled=True  created=0 dup=1 1428.0ms
+{"ts": "2026-11-14T19:07:02.249+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk014@example.com", "subject": "应聘数据平台工程师-批量候选014"}
+{"ts": "2026-11-14T19:07:03.483+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030703-96648b-批量候选014-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[095] switch_position handled=True  created=0 dup=1 1365.8ms
+{"ts": "2026-11-14T19:07:03.615+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk015@example.com", "subject": "应聘数据平台工程师-批量候选015"}
+{"ts": "2026-11-14T19:07:04.836+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030704-98bd5f-批量候选015-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[096] switch_position handled=True  created=0 dup=1 1316.5ms
+{"ts": "2026-11-14T19:07:04.932+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk016@example.com", "subject": "应聘数据平台工程师-批量候选016"}
+{"ts": "2026-11-14T19:07:06.151+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030706-a39f00-批量候选016-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[097] switch_position handled=True  created=0 dup=1 1346.3ms
+{"ts": "2026-11-14T19:07:06.276+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk017@example.com", "subject": "应聘数据平台工程师-批量候选017"}
+{"ts": "2026-11-14T19:07:07.516+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030707-bdf243-批量候选017-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[098] switch_position handled=True  created=0 dup=1 1370.6ms
+{"ts": "2026-11-14T19:07:07.648+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk018@example.com", "subject": "应聘数据平台工程师-批量候选018"}
+{"ts": "2026-11-14T19:07:08.877+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030708-5a0dc8-批量候选018-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[099] switch_position handled=True  created=0 dup=1 1360.5ms
+{"ts": "2026-11-14T19:07:09.009+00:00", "level": "INFO", "logger": "service.email_threading", "request_id": "-", "message": "thread.skip_sender_fallback", "sender": "bulk019@example.com", "subject": "应聘数据平台工程师-批量候选019"}
+{"ts": "2026-11-14T19:07:10.220+00:00", "level": "INFO", "logger": "client.resume_parser", "request_id": "-", "message": "resume.parsed", "file": "20261115030710-cf9241-批量候选019-高级后端工程师.txt", "engine": "text", "chars": 249, "pages": 1}
+[100] switch_position handled=True  created=0 dup=1 1348.8ms
+
+------------------------------------------------------------------------------
+ 分类统计
+------------------------------------------------------------------------------
+类别                  封数      新建候选      判重     未处理
+new                 60        60       0       0
+exact_dup           20         0       0      20
+repost              10         0      10       0
+switch_position     10         0      10       0
+
+------------------------------------------------------------------------------
+ 库内实测（SELECT count(*)）
+------------------------------------------------------------------------------
+candidates                     : 60
+messages                       : 80
+events(candidate.duplicate)    : 20
+candidates.is_duplicate=true   : 0
+同一邮箱出现多行的邮箱数       : 0   （必须为 0）
+同一 external_id 多行的消息数  : 0   （必须为 0）
+
+------------------------------------------------------------------------------
+ 性能
+------------------------------------------------------------------------------
+总耗时            : 108.09s
+每封平均          : 1080.4ms
+每封 P95          : 1395.7ms
+吞吐              : 0.9 封/秒
+
+✅ 幂等校验通过
+预期 candidates=60，实际=60；重复邮箱=0；重复 external_id=0

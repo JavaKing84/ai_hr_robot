@@ -25,6 +25,7 @@ from sqlalchemy import text
 
 from config.settings import BASE_DIR
 from core.deps import Container, build_services, get_container
+from core.exceptions import ConfigurationError
 from core.locks import (
     LOCK_DAILY_CYCLE,
     LOCK_FEISHU_POLL,
@@ -233,6 +234,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.schema_revision = schema_revision
 
     if not (settings.api_token or "").strip():
+        if settings.is_production:
+            # 生产/演示对外环境：无鉴权直接拒绝启动。接口能触发真实发信、
+            # 改判、软删——任何人 curl 一下就能对真人发邮件，这不是告警级别的事。
+            raise ConfigurationError(
+                "ENVIRONMENT=prod/prod-like 但未配置 API_TOKEN：内部接口将裸奔。"
+                "请在 .env / 环境变量里设置 API_TOKEN 后再启动。"
+            )
         logger.warning(
             "security.api_token_missing",
             extra=log_extra(

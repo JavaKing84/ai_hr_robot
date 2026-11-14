@@ -1268,6 +1268,75 @@ class NotificationService:
         await self.session.commit()
         return NoticeResult(ok=result.ok, message_id=message_id, detail=result.error)
 
+    # ------------------------------------------------- 撤回：已发出的面试通知
+    async def send_interview_withdrawal(
+        self,
+        candidate: Candidate,
+        position: Position,
+        *,
+        reason: str = "",
+    ) -> NoticeResult:
+        """给**已经收到面试通知**的候选人补一封撤销邮件。
+
+        面试通知发出去就收不回（SMTP 没有撤回），唯一能做的是**尽快再发一封
+        明确的撤销通知**，挂在同一邮件线程上（In-Reply-To 原通知），候选人
+        看到的不是一封来路不明的新邮件，而是原通知的更正。
+
+        发送失败时状态**不回退**——候选人那边「面试有效」的认知还在，
+        必须留在 INTERVIEW_NOTIFIED 上让 HR 看到并人工处理（电话/补发）。
+        """
+        if not candidate.email:
+            return NoticeResult(ok=False, detail="候选人缺邮箱，无法发送撤销通知")
+
+        old_time = candidate.interview_time
+        when = format_interview_time(old_time, self.settings.timezone) if old_time else "（未记录）"
+        place = candidate.interview_location or self.mailbox_config.interview_location or "地点待定"
+        body = self.render(
+            "interview_withdrawal.md",
+            candidate_name=candidate.name or "候选人",
+            position_title=position.title,
+            interview_time=when,
+            location=place,
+            reason=reason,
+            hr_signature=self._signature(),
+        )
+        subject = f"面试安排撤销 | {self.company.name} | {position.title} | {when}"
+
+        thread = await self.threads.find_for_candidate(candidate.id, kind=ThreadKind.INTERVIEW_NOTICE)
+        message_id = self.mailbox.new_message_id()
+        references = list(thread.message_ids or []) if thread else []
+        result = await self.mailbox.send(
+            to=candidate.email,
+            subject=subject,
+            body_text=body,
+            body_html=markdown_to_html(body),
+            message_id=message_id,
+            in_reply_to=references[-1] if references else "",
+            references=references,
+            reply_to=self.mailbox.reply_address(thread.token) if thread else "",
+        )
+        if thread is not None:
+            await self.threads.append_message_id(thread, message_id)
+
+        await self._record_email_out(
+            recipient=candidate.email,
+            subject=subject,
+            body=body,
+            message_id=message_id,
+            ok=result.ok,
+            error=result.error,
+            candidate_id=candidate.id,
+            position_id=position.id,
+            thread_key=thread.token if thread else "",
+        )
+        await self.session.commit()
+        if not result.ok:
+            logger.warning(
+                "interview.withdrawal.send_failed",
+                extra=log_extra(candidate_id=candidate.id, message_id=message_id, error=result.error),
+            )
+        return NoticeResult(ok=result.ok, message_id=message_id, detail=result.error)
+
     # ------------------------------------------------------ 飞书：给主管的
     async def notify_supervisor(
         self,

@@ -1,0 +1,50 @@
+### 形态 A：无索引
+DROP INDEX
+                                                                                                         QUERY PLAN                                                                                                         
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on perf_probe  (cost=0.00..2544.00 rows=2 width=8) (actual time=0.192..7.546 rows=10 loops=1)
+   Filter: ((deleted_at IS NULL) AND (status = ANY ('{interview_notified,interview_pending_confirm}'::text[])) AND (department = '技术部'::text) AND (interview_time = '2026-11-18 14:20:00+08'::timestamp with time zone))
+   Rows Removed by Filter: 99990
+   Buffers: shared hit=794
+ Planning:
+   Buffers: shared hit=136 dirtied=1
+ Planning Time: 0.728 ms
+ Execution Time: 7.574 ms
+(8 rows)
+
+### 形态 B：两列 (department, interview_time)
+CREATE INDEX
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on perf_probe  (cost=4.42..51.66 rows=2 width=8) (actual time=0.028..0.457 rows=10 loops=1)
+   Recheck Cond: ((department = '技术部'::text) AND (interview_time = '2026-11-18 14:20:00+08'::timestamp with time zone) AND (deleted_at IS NULL))
+   Filter: (status = ANY ('{interview_notified,interview_pending_confirm}'::text[]))
+   Rows Removed by Filter: 56
+   Heap Blocks: exact=66
+   Buffers: shared hit=68
+   ->  Bitmap Index Scan on ix_probe_dept_time  (cost=0.00..4.42 rows=13 width=0) (actual time=0.014..0.014 rows=66 loops=1)
+         Index Cond: ((department = '技术部'::text) AND (interview_time = '2026-11-18 14:20:00+08'::timestamp with time zone))
+         Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=162 read=1
+ Planning Time: 1.006 ms
+ Execution Time: 0.496 ms
+(13 rows)
+
+### 形态 C：三列 (department, interview_time, status)
+CREATE INDEX
+                                                                                                            QUERY PLAN                                                                                                            
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on perf_probe  (cost=8.61..16.34 rows=2 width=8) (actual time=0.026..0.052 rows=10 loops=1)
+   Recheck Cond: ((department = '技术部'::text) AND (interview_time = '2026-11-18 14:20:00+08'::timestamp with time zone) AND (status = ANY ('{interview_notified,interview_pending_confirm}'::text[])) AND (deleted_at IS NULL))
+   Heap Blocks: exact=10
+   Buffers: shared hit=14
+   ->  Bitmap Index Scan on ix_probe_dept_time_status  (cost=0.00..8.61 rows=2 width=0) (actual time=0.017..0.017 rows=10 loops=1)
+         Index Cond: ((department = '技术部'::text) AND (interview_time = '2026-11-18 14:20:00+08'::timestamp with time zone) AND (status = ANY ('{interview_notified,interview_pending_confirm}'::text[])))
+         Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=180 read=1
+ Planning Time: 1.075 ms
+ Execution Time: 0.128 ms
+(11 rows)
+
