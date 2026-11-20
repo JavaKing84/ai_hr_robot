@@ -15,7 +15,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +32,7 @@ from core.timeparse import (
     to_utc_naive,
 )
 from model.candidate import Candidate, CandidateStatus
-from model.event import Actor
+from model.event import Actor, Event
 from model.message import Channel, Direction, Message
 from model.position import Position
 from model.supervisor import Supervisor, supervisor_from_position
@@ -44,7 +45,9 @@ from schema.config import CompanyInfo, MailboxConfig
 from schema.extraction import InterviewScheduleSchema, SourceQuote
 from schema.message import InboundMessage
 from service.agent import AgentService
+from service.email_threading import RESUME_ATTACHMENT_SUFFIXES
 from service.extraction import ExtractionService
+from service.ingestion import IngestOutcome, IngestionService
 from service.notification import NotificationService
 
 logger = get_logger(__name__)
@@ -60,12 +63,18 @@ _SCHEDULABLE_STATUSES = (
 )
 #: 陌生人发言的「解释一次」冷却窗口（分钟）：够他看到，又不会刷屏。
 _UNKNOWN_SENDER_COOLDOWN_MINUTES = 10
+#: 飞书文件消息的硬上限：扫描件整本常常几十 MB，先挡住，不把大文件读进内存。
+_MAX_FILE_BYTES = 20 * 1024 * 1024
 
 #: 「绑定/认领」意图。故意写宽一点：上线时 HR 只跟主管说了一句「你在群里回一句绑定，
 #: 带部门名」，人不会按模板说话——「认领一下技术部」「我是产品部主管」都得认。
 _BIND_HINT_RE = re.compile(r"(绑定|认领|我是.*?(主管|负责人|leader))", re.IGNORECASE)
 #: 「解绑」的几种说法。和绑定分开匹配：解绑是 HR 的权限，绑定是本人的动作。
 _UNBIND_HINT_RE = re.compile(r"(解绑|解除绑定)", re.IGNORECASE)
+#: 首次绑定的 HR 确认/拒绝（G-07）。必须带「绑定」二字，避免和面试通知的
+#: 「确认 / 取消」互相抢占。
+_BIND_APPROVE_RE = re.compile(r"(同意绑定|确认绑定|批准绑定|允许绑定)", re.IGNORECASE)
+_BIND_REJECT_RE = re.compile(r"(拒绝绑定|不同意绑定|驳回绑定|取消绑定请求)", re.IGNORECASE)
 
 _APPROVAL_WORDS = ("同意", "可以", "没问题", "行", "好的", "都行", "就这么定", "按这个时间")
 
@@ -187,11 +196,15 @@ class FeedbackService:
         company: CompanyInfo | None = None,
         mailbox_config: MailboxConfig | None = None,
         llm: LLMClient | None = None,
+        ingestion: IngestionService | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
         self.extraction = extraction
         self.notification = notification
+        #: 主管在飞书里直接发来的简历文件走这里入库。可空：只做文本反馈的
+        #: 调用方（脚本、历史测试）不构造入库服务，此时文件消息会被明确拒绝。
+        self.ingestion = ingestion
         self.company = company or CompanyInfo()
         self.mailbox_config = mailbox_config or MailboxConfig()
         self.llm = llm
@@ -211,13 +224,22 @@ class FeedbackService:
         )
 
     # ------------------------------------------------------------------ 入口
-    async def handle(self, inbound: InboundMessage) -> FeedbackOutcome:
+    async def handle(
+        self, inbound: InboundMessage, *, message_row: Message | None = None
+    ) -> FeedbackOutcome:
         # 「解绑xx」必须排在绑定之前：中文里「解除绑定」也含「绑定」两个字，
         # 先走绑定分支会被当成认领，回一句「你已经绑定了」。
         unbound = await self._try_unbind_supervisor(inbound)
         if unbound is not None:
             await self.session.commit()
             return unbound
+
+        # 「同意绑定技术部 / 拒绝绑定技术部」：首次绑定要 HR 点头（G-07）。
+        # 放在认人之前：HR 本人不一定登记在 supervisors 表里，认不出他就永远批不了。
+        binding_decision = await self._handle_binding_decision(inbound)
+        if binding_decision is not None:
+            await self.session.commit()
+            return binding_decision
 
         supervisor = await self._resolve_supervisor(inbound)
         # HR 本人不一定登记在 supervisors 表里（表里通常只有部门主管）：
@@ -271,7 +293,8 @@ class FeedbackService:
         if not positions:
             return FeedbackOutcome(handled=False, action="no_position", reply_text="该主管名下没有在招职位")
 
-        message_row = await self._record_inbound(inbound, supervisor)
+        if message_row is None:
+            message_row = await self._record_inbound(inbound, supervisor)
 
         # 场景 0：HR 在飞书里回复「确认 / 确认 1,3 / 取消」，放行或作废挂起的面试通知。
         # 放在最前面：这类回复既没有候选人名单也没有时间，交给排期解析会误判。
@@ -292,6 +315,15 @@ class FeedbackService:
         if job_decision is not None:
             await self.session.commit()
             return job_decision
+
+        # 批量淘汰的二次确认（G-07 高危动作）。确定性关键词处理，不经过模型路由：
+        # 「确认淘汰」四个字如果被解释成查询或闲聊，名单就永远卡在待确认里。
+        batch_reject = await self._handle_batch_reject_decision(
+            inbound, supervisor, positions, message_row
+        )
+        if batch_reject is not None:
+            await self.session.commit()
+            return batch_reject
 
         active = await self.candidates.list_active_for_positions(
             [p.id for p in positions], statuses=list(_SCHEDULABLE_STATUSES)
@@ -862,6 +894,221 @@ class FeedbackService:
         await self.session.commit()
         return outcome
 
+    #: 主管直接在飞书里发简历的入库来源标记。``_unschedulable_pairs`` 靠它把
+    #: 「刚收的简历」解释成「已入库，下一轮派发后可约」，而不是笼统的状态说明。
+    FEISHU_FILE_SOURCE = "feishu_file"
+
+    async def handle_file_message(
+        self,
+        inbound: InboundMessage,
+        *,
+        file_key: str,
+        filename: str,
+        size: int = 0,
+        download: Callable[[str, str], Awaitable[bytes]] | None = None,
+    ) -> FeedbackOutcome:
+        """文件消息的完整入口：校验 → 下载 → 入库。webhook 与主动拉群共用。
+
+        校验放在下载之前：超限或格式不支持时只回一句话，不把几十 MB 读进内存。
+        ``download`` 由调用方注入（webhook 用 ``FeishuClient.download_resource``，
+        主动拉取复用同一个客户端），本服务不直接依赖渠道客户端。
+        """
+        problem = ""
+        data = b""
+        suffix = Path(filename).suffix.lower() if filename else ""
+
+        if not file_key:
+            problem = "没拿到文件标识，请重新发送"
+        elif not filename:
+            problem = "没拿到文件名，无法判断格式"
+        elif suffix not in RESUME_ATTACHMENT_SUFFIXES:
+            problem = f"不支持「{suffix or '无后缀'}」格式"
+        elif size > _MAX_FILE_BYTES:
+            problem = f"文件约 {size // (1024 * 1024)}MB，超过 20MB 上限"
+        elif download is None:
+            problem = "系统没有配置文件下载能力"
+        else:
+            try:
+                received = await download(inbound.message_id, file_key)
+                if len(received) > _MAX_FILE_BYTES:
+                    # 声明大小缺失或说谎时，以实际字节数为准再挡一次。
+                    problem = f"文件约 {len(received) // (1024 * 1024)}MB，超过 20MB 上限"
+                else:
+                    data = received
+            except Exception as exc:  # noqa: BLE001 - 下载失败不能把回调打成 500
+                logger.warning(
+                    "feedback.feishu_file_download_failed",
+                    extra=log_extra(
+                        message_id=inbound.message_id, filename=filename, error=str(exc)
+                    ),
+                )
+                problem = "文件下载失败，请重新发送"
+
+        return await self.handle_file(inbound, data, filename, problem=problem)
+
+    async def handle_file(
+        self,
+        inbound: InboundMessage,
+        data: bytes,
+        filename: str,
+        *,
+        problem: str = "",
+    ) -> FeedbackOutcome:
+        """飞书文件消息入口：认人 → 落消息 → 入库 → 回执（**绝不直接排期**）。
+
+        硬约束：刚收到的简历不进入本轮排期池。主管习惯「发完简历顺口说通知张三面试」，
+        但这份简历还没经过筛选、也没派发给他，直接排期等于跳过整条质量闸门；
+        同条消息里点到刚入库的人时，只回「已入库，下一轮派发后可约」。
+        """
+        supervisor = await self._resolve_supervisor(inbound)
+        if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
+            supervisor = await self._any_supervisor()
+        if supervisor is None:
+            # 发文件的人同样需要一句解释（他可能以为机器人会自动收简历）
+            reply_text = await self._reply_unknown_sender(inbound)
+            return FeedbackOutcome(
+                handled=False,
+                action="supervisor_unknown",
+                reply_text=reply_text,
+                detail={"replied": bool(reply_text)},
+            )
+
+        open_id = supervisor.effective_open_id
+        message_row = await self._record_inbound(inbound, supervisor)
+
+        if problem:
+            return await self._reject_file(open_id, message_row, problem)
+        if not data:
+            return await self._reject_file(open_id, message_row, "文件是空的（0 字节）")
+        if self.ingestion is None:
+            return await self._reject_file(open_id, message_row, "系统没有配置简历入库服务")
+
+        try:
+            result = await self.ingestion.ingest_resume_bytes(
+                data,
+                filename,
+                source=self.FEISHU_FILE_SOURCE,
+                contact_hint={"sender": inbound.sender_id, "filename": filename},
+            )
+        except Exception as exc:  # noqa: BLE001 - 单份简历失败不能变成 500
+            # 入库内部已经 commit/rollback 过若干次，失败后先把会话恢复到可用状态，
+            # 否则紧接着回执写事件会再次抛错，主管那边一个字都收不到。
+            await self.session.rollback()
+            logger.warning(
+                "feedback.feishu_file_ingest_failed",
+                extra=log_extra(filename=filename, error=f"{type(exc).__name__}: {exc}"),
+            )
+            return await self._reject_file(
+                open_id, None, f"入库失败（{type(exc).__name__}），请稍后重试或直接发给 HR"
+            )
+
+        candidate = result.candidate
+        receipt = self._file_receipt(result)
+        await self.notification.notify_supervisor(
+            open_id,
+            receipt,
+            position_id=candidate.position_id if candidate else None,
+            candidate_id=candidate.id if candidate else None,
+            kind="resume_file_ingested",
+        )
+        await self.events.record(
+            "feedback.resume_file_ingested",
+            actor=Actor.SUPERVISOR,
+            object_type="candidate",
+            object_id=candidate.id if candidate else None,
+            detail={
+                "filename": filename,
+                "duplicate": result.is_duplicate,
+                "position_code": result.position_code,
+                "note": result.note,
+            },
+            note="主管通过飞书发来简历，已入库（本轮不排期）",
+        )
+        await self.session.commit()
+
+        text = (inbound.text or "").strip()
+        if not text:
+            return FeedbackOutcome(
+                handled=True,
+                action="resume_file_ingested",
+                detail={
+                    "filename": filename,
+                    "duplicate": result.is_duplicate,
+                    "position_code": result.position_code,
+                },
+                reply_text=receipt,
+            )
+
+        if result.created and candidate and candidate.name and candidate.name in text:
+            # 这是本功能的红线：点名的是刚入库的新人 → 只入库，不排期。
+            return FeedbackOutcome(
+                handled=True,
+                action="resume_file_ingested",
+                detail={
+                    "filename": filename,
+                    "position_code": result.position_code,
+                    "deferred": True,
+                },
+                reply_text=receipt,
+            )
+
+        # 同条消息还点了别人（或重复投递的老候选人）：按正常文本流程再走一遍，
+        # 复用已记录的入站消息，避免同一条消息在库里出现两行。
+        routed = await self.handle(inbound, message_row=message_row)
+        merged = f"{receipt}\n\n{routed.reply_text}" if routed.reply_text else receipt
+        return FeedbackOutcome(
+            handled=routed.handled,
+            action=routed.action,
+            detail={
+                **routed.detail,
+                "resume_file": {
+                    "filename": filename,
+                    "duplicate": result.is_duplicate,
+                    "position_code": result.position_code,
+                },
+            },
+            reply_text=merged,
+        )
+
+    @staticmethod
+    def _file_receipt(result: IngestOutcome) -> str:
+        candidate = result.candidate
+        if candidate is None:
+            return "这份简历没读出来，请重新发一次，或直接发给 HR。"
+        name = candidate.name or "这位候选人"
+        if result.is_duplicate:
+            return f"「{name}」之前已经收过这份简历，本次不重复入库。"
+        place = (
+            f"已归入职位「{result.position_code}」"
+            if result.position_code
+            else "已入库，但还没归到具体职位，HR 会人工分配"
+        )
+        return f"已收到「{name}」的简历，{place}。\n本轮名单不变；下一轮派发后可约面试。"
+
+    async def _reject_file(
+        self, open_id: str, message_row: Message | None, reason: str
+    ) -> FeedbackOutcome:
+        text = (
+            f"这份简历没有收下：{reason}。\n"
+            "请重发 PDF / Word / 文本格式的简历，单份不超过 20MB。"
+        )
+        await self.notification.notify_supervisor(open_id, text, kind="resume_file_rejected")
+        await self.events.record(
+            "feedback.resume_file_rejected",
+            actor=Actor.SUPERVISOR,
+            object_type="message",
+            object_id=message_row.id if message_row else None,
+            detail={"reason": reason},
+            note="飞书发来的简历文件未入库，已回消息说明原因",
+        )
+        await self.session.commit()
+        return FeedbackOutcome(
+            handled=False,
+            action="resume_file_rejected",
+            detail={"reason": reason},
+            reply_text=text,
+        )
+
     # ------------------------------------------------- 场景 B1：主管发招聘需求
     async def _handle_job_posting(
         self,
@@ -1081,6 +1328,137 @@ class FeedbackService:
         )
 
     # ------------------------------------------------------- 场景 C：淘汰（自然语言）
+    async def _pending_batch_reject(self, sender: str) -> Event | None:
+        """找这个人最近一条尚未处理的「批量淘汰待确认」事件。"""
+        rows = (
+            await self.session.execute(
+                select(Event)
+                .where(Event.action == "feedback.reject_confirm_required")
+                .order_by(Event.id.desc())
+                .limit(20)
+            )
+        ).scalars().all()
+        decisions = (
+            await self.session.execute(
+                select(Event).where(
+                    Event.action.in_(
+                        ("feedback.reject_applied", "feedback.reject_cancelled")
+                    )
+                )
+            )
+        ).scalars().all()
+        decided = {int((event.detail or {}).get("request_event_id") or 0) for event in decisions}
+        for event in rows:
+            detail = event.detail or {}
+            if str(detail.get("sender") or "") != sender:
+                continue
+            if event.id in decided:
+                continue
+            return event
+        return None
+
+    async def _apply_reject(
+        self,
+        names: Sequence[str],
+        positions: Sequence[Position],
+        inbound: InboundMessage,
+        message_row: Message,
+        *,
+        request_event_id: int | None = None,
+    ) -> list[str]:
+        """按姓名把该主管职位下的人标记为淘汰；不触发任何外发。"""
+        pool: dict[int, Candidate] = {}
+        for position in positions:
+            for candidate in await self.candidates.list_by_position(position.id):
+                pool[candidate.id] = candidate
+
+        rejected: list[str] = []
+        for candidate in pool.values():
+            if candidate.name not in names:
+                continue
+            if candidate.status == CandidateStatus.SCREENED_REJECTED:
+                continue
+            from_state = candidate.status
+            candidate.status = CandidateStatus.SCREENED_REJECTED
+            await self.session.flush()
+            await self.events.record(
+                "candidate.rejected",
+                actor=Actor.SUPERVISOR,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=from_state,
+                to_state=CandidateStatus.SCREENED_REJECTED,
+                detail={
+                    "by": inbound.sender_id,
+                    "channel": inbound.channel,
+                    "text": inbound.text[:200],
+                    "request_event_id": request_event_id,
+                },
+                note="主管判定不合适，已从流程中移除（未通知候选人）",
+            )
+            rejected.append(candidate.name)
+
+        await self.events.record(
+            "feedback.reject_applied",
+            actor=Actor.ROBOT,
+            object_type="message",
+            object_id=message_row.id,
+            detail={"rejected": rejected, "request_event_id": request_event_id},
+            note=f"按主管指令淘汰 {len(rejected)} 人",
+        )
+        return rejected
+
+    async def _handle_batch_reject_decision(
+        self,
+        inbound: InboundMessage,
+        supervisor: Supervisor,
+        positions: Sequence[Position],
+        message_row: Message,
+    ) -> FeedbackOutcome | None:
+        """主管回复「确认淘汰 / 取消淘汰」，处理批量淘汰的二次确认。"""
+        text = (inbound.text or "").strip()
+        confirm = "确认淘汰" in text
+        cancel = "取消淘汰" in text
+        if not confirm and not cancel:
+            return None
+
+        request_event = await self._pending_batch_reject(inbound.sender_id)
+        if request_event is None:
+            return None
+
+        detail = request_event.detail or {}
+        names = [str(name) for name in (detail.get("names") or []) if str(name).strip()]
+        if cancel and not confirm:
+            await self.events.record(
+                "feedback.reject_cancelled",
+                actor=Actor.SUPERVISOR,
+                object_type="message",
+                object_id=message_row.id,
+                detail={"request_event_id": request_event.id, "names": names},
+                note="主管取消批量淘汰",
+            )
+            reply = f"已取消，{'、'.join(names)} 仍保留在流程中。"
+            await self.notification.notify_supervisor(
+                supervisor.effective_open_id or inbound.sender_id, reply, kind="reject_cancelled"
+            )
+            return FeedbackOutcome(
+                handled=True, action="reject_cancelled", detail={"names": names}, reply_text=reply
+            )
+
+        rejected = await self._apply_reject(
+            names, positions, inbound, message_row, request_event_id=request_event.id
+        )
+        reply = (
+            f"已把 {'、'.join(rejected) or '（名单已变化）'} 标记为淘汰，不会再进入面试安排。\n"
+            "按项目口径，系统不会给候选人发任何淘汰通知。"
+        )
+        await self.notification.notify_supervisor(
+            supervisor.effective_open_id or inbound.sender_id, reply, kind="reject_applied"
+        )
+        return FeedbackOutcome(
+            handled=True, action="candidate_rejected", detail={"rejected": rejected}, reply_text=reply
+        )
+
     async def _handle_reject(
         self,
         inbound: InboundMessage,
@@ -1125,39 +1503,39 @@ class FeedbackService:
             )
             return FeedbackOutcome(handled=False, action="reject_need_name", reply_text=text)
 
-        rejected: list[str] = []
-        for candidate in candidates:
-            if candidate.name not in names:
-                continue
-            from_state = candidate.status
-            candidate.status = CandidateStatus.SCREENED_REJECTED
-            await self.session.flush()
-            await self.events.record(
-                "candidate.rejected",
+        # G-07 高危动作二次确认：一次淘汰达到阈值时，先回一条确认请求。
+        threshold = max(1, int(self.settings.batch_reject_confirm_threshold or 1))
+        if threshold > 1 and len(names) >= threshold and "确认淘汰" not in inbound.text:
+            request = await self.events.record(
+                "feedback.reject_confirm_required",
                 actor=Actor.SUPERVISOR,
-                object_type="candidate",
-                object_id=candidate.id,
-                from_state=from_state,
-                to_state=CandidateStatus.SCREENED_REJECTED,
-                detail={"by": inbound.sender_id, "channel": inbound.channel, "text": inbound.text[:200]},
-                note="主管判定不合适，已从流程中移除（未通知候选人）",
+                object_type="message",
+                object_id=message_row.id,
+                detail={"names": names, "sender": inbound.sender_id, "text": inbound.text[:200]},
+                note="批量淘汰达到阈值，等待主管二次确认",
             )
-            rejected.append(candidate.name)
+            text = (
+                f"将一次性淘汰 {len(names)} 人：{'、'.join(names)}。\n"
+                "这是不可自动恢复的操作（HR 仍可人工捞回）。\n"
+                "确认请回复「确认淘汰」，取消请回复「取消淘汰」。"
+            )
+            await self.notification.notify_supervisor(
+                supervisor.effective_open_id, text, kind="reject_confirm_required"
+            )
+            return FeedbackOutcome(
+                handled=True,
+                action="reject_confirm_required",
+                detail={"names": names, "request_event_id": request.id},
+                reply_text=text,
+            )
 
+        rejected = await self._apply_reject(names, positions, inbound, message_row)
         reply = (
-            f"已把 {'、'.join(rejected)} 标记为淘汰，不会再进入面试安排。\n"
+            f"已把 {'、'.join(rejected) or '（名单已变化）'} 标记为淘汰，不会再进入面试安排。\n"
             "按项目口径，系统不会给候选人发任何淘汰通知。"
         )
         await self.notification.notify_supervisor(
             supervisor.effective_open_id, reply, kind="reject_applied"
-        )
-        await self.events.record(
-            "feedback.reject_applied",
-            actor=Actor.ROBOT,
-            object_type="message",
-            object_id=message_row.id,
-            detail={"rejected": rejected},
-            note=f"按主管指令淘汰 {len(rejected)} 人",
         )
         return FeedbackOutcome(
             handled=True,
@@ -1448,6 +1826,15 @@ class FeedbackService:
                 if candidate.name:
                     found.setdefault(candidate.name, candidate)
 
+        # 名字不在自己部门，但在别的部门：这不是「没有这个人」，而是越权指令。
+        # 明确说清「他在哪个部门、你没权限」，否则主管会反复重试同一个名字。
+        elsewhere: dict[str, Candidate] = {}
+        missing = [name for name in names if name not in found]
+        if missing:
+            for candidate in await self.candidates.list_by_names_any(missing):
+                if candidate.name and (candidate.position_id or 0) not in position_ids:
+                    elsewhere.setdefault(candidate.name, candidate)
+
         reasons = {
             CandidateStatus.RECEIVED: "刚收到、还没筛选，暂时不能排期",
             CandidateStatus.PARSED: "刚解析完、还没筛选，暂时不能排期",
@@ -1462,7 +1849,28 @@ class FeedbackService:
         for name in names:
             candidate = found.get(name)
             if candidate is None:
-                pairs.append((name, "我这边没有这个人（请确认姓名，或该候选人不在您名下职位）"))
+                other = elsewhere.get(name)
+                if other is not None:
+                    department = other.department or "其他部门"
+                    pairs.append(
+                        (
+                            name,
+                            f"属于「{department}」，不在您的权限范围（跨部门指令已拒绝）",
+                        )
+                    )
+                else:
+                    pairs.append(
+                        (name, "我这边没有这个人（请确认姓名，或该候选人不在您名下职位）")
+                    )
+                continue
+            # 主管刚通过飞书发来的简历：已入库但还没走到派发，说清「下一轮可约」
+            # 比笼统的「当前状态不可排期」有用，也能避免他以为简历丢了。
+            if candidate.source == self.FEISHU_FILE_SOURCE and candidate.status in (
+                CandidateStatus.RECEIVED,
+                CandidateStatus.PARSED,
+                CandidateStatus.SCREENED_PASSED,
+            ):
+                pairs.append((name, "已入库，下一轮派发后可约"))
                 continue
             state = CandidateStatus.LABELS.get(candidate.status, candidate.status)
             reason = reasons.get(candidate.status, "当前状态不可排期")
@@ -1480,6 +1888,210 @@ class FeedbackService:
     ) -> str:
         """（兼容入口）返回拼好的说明段落。新代码请用 ``_unschedulable_pairs``。"""
         return self._format_unschedulable(await self._unschedulable_pairs(names, positions))
+
+    async def _pending_bind_requests(self) -> list[Event]:
+        """还没被 HR 处理的绑定申请（每个部门只保留最新一条）。"""
+        rows = (
+            await self.session.execute(
+                select(Event)
+                .where(Event.action == "supervisor.bind_requested")
+                .order_by(Event.id.desc())
+                .limit(50)
+            )
+        ).scalars().all()
+        decisions = (
+            await self.session.execute(
+                select(Event).where(
+                    Event.action.in_(("supervisor.bound", "supervisor.bind_rejected"))
+                )
+            )
+        ).scalars().all()
+        decided = {int((event.detail or {}).get("request_event_id") or 0) for event in decisions}
+        pending: list[Event] = []
+        seen_codes: set[str] = set()
+        for event in rows:
+            if event.id in decided:
+                continue
+            code = str((event.detail or {}).get("code") or "")
+            if not code or code in seen_codes:
+                continue
+            seen_codes.add(code)
+            pending.append(event)
+        return pending
+
+    async def _handle_binding_decision(self, inbound: InboundMessage) -> FeedbackOutcome | None:
+        """HR 回复「同意绑定技术部 / 拒绝绑定技术部」，处理首次绑定申请（G-07）。
+
+        只有 HR 本人能批：绑定等于决定「谁的简历发到谁手里」，不能让群里任何人
+        自说自话完成。没配 HR 飞书号时，``_try_bind_supervisor`` 会退回「绑定即生效」，
+        本方法也就没有待处理申请。
+        """
+        if inbound.channel != Channel.FEISHU:
+            return None
+        text = (inbound.text or "").strip()
+        if not text:
+            return None
+        approve = _BIND_APPROVE_RE.search(text)
+        reject = _BIND_REJECT_RE.search(text)
+        if not approve and not reject:
+            return None
+
+        pending = await self._pending_bind_requests()
+        if not pending:
+            return None
+
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not hr_open_id or inbound.sender_id != hr_open_id:
+            notice = "绑定申请只能由 HR 本人确认或拒绝。"
+            await self.notification.notify_supervisor(
+                inbound.sender_id, notice, kind="bind_decision_denied"
+            )
+            await self.events.record(
+                "supervisor.bind_decision_denied",
+                actor=Actor.SUPERVISOR,
+                object_type="supervisor",
+                object_id=None,
+                detail={"sender": inbound.sender_id, "text": text[:200]},
+                note="非 HR 试图处理主管绑定申请",
+            )
+            return FeedbackOutcome(handled=True, action="bind_decision_denied", reply_text=notice)
+
+        departments = [str((event.detail or {}).get("department") or "") for event in pending]
+        target = _match_department(text, departments)
+        if target:
+            request_event = next(
+                event
+                for event in pending
+                if (event.detail or {}).get("department") == target
+            )
+        elif len(pending) == 1:
+            request_event = pending[0]
+        else:
+            listing = "、".join(
+                f"「{event.detail.get('department')}」" for event in pending
+            )
+            notice = f"有多条绑定申请，请指定部门：{listing}。例如「同意绑定{listing.split('、')[0]}」。"
+            await self.notification.notify_supervisor(hr_open_id, notice, kind="bind_decision_help")
+            return FeedbackOutcome(handled=True, action="bind_decision_help", reply_text=notice)
+
+        detail = request_event.detail or {}
+        code = str(detail.get("code") or "")
+        department = str(detail.get("department") or code)
+        requested_open_id = str(detail.get("open_id") or "")
+        chat_id = str(detail.get("chat_id") or "")
+
+        if reject and not approve:
+            await self.events.record(
+                "supervisor.bind_rejected",
+                actor=Actor.HR,
+                object_type="supervisor",
+                object_id=request_event.object_id,
+                detail={"code": code, "department": department, "open_id": requested_open_id,
+                        "request_event_id": request_event.id},
+                note="HR 拒绝主管绑定申请",
+            )
+            requester_notice = f"你申请绑定「{department}」没有被 HR 通过，请联系 HR 确认后再试。"
+            if requested_open_id:
+                await self.notification.notify_supervisor(
+                    requested_open_id, requester_notice, kind="bind_rejected"
+                )
+            notice = f"已拒绝「{department}」的绑定申请，申请人不会收到派发消息。"
+            await self.notification.notify_supervisor(hr_open_id, notice, kind="bind_rejected_hr")
+            return FeedbackOutcome(
+                handled=True, action="bind_rejected", detail={"department": department},
+                reply_text=notice,
+            )
+
+        repository = SupervisorRepository(self.session)
+        supervisor = await repository.get_by_code(code)
+        if supervisor is None:
+            return None
+        if supervisor.bound_open_id and supervisor.bound_open_id != requested_open_id:
+            notice = f"「{department}」已经由 {supervisor.name} 绑定了，不能再批给别人。"
+            await self.notification.notify_supervisor(hr_open_id, notice, kind="bind_taken")
+            return FeedbackOutcome(handled=True, action="bind_taken", reply_text=notice)
+        if not requested_open_id:
+            return None
+
+        positions, reply = await self._apply_binding(
+            supervisor,
+            requested_open_id,
+            chat_id,
+            source="hr_approval",
+            request_event_id=request_event.id,
+        )
+        await self.notification.notify_supervisor(
+            requested_open_id,
+            f"HR 已确认你绑定「{department}」。之后直接跟我说「通知某某，某天某点面试」就行。",
+            kind="bind_approved",
+        )
+        await self.notification.notify_supervisor(
+            hr_open_id,
+            f"已确认「{department}」的主管绑定（{supervisor.name}，…{requested_open_id[-6:]}）。",
+            kind="bind_approved_hr",
+        )
+        logger.info(
+            "supervisor.bind_approved",
+            extra=log_extra(code=code, open_id=requested_open_id[-8:], positions=len(positions)),
+        )
+        return FeedbackOutcome(
+            handled=True,
+            action="supervisor_bound",
+            detail={"department": department, "positions": len(positions), "approved_by": "hr"},
+            reply_text=reply,
+        )
+
+    async def _apply_binding(
+        self,
+        supervisor: Supervisor,
+        open_id: str,
+        chat_id: str,
+        *,
+        source: str,
+        request_event_id: int | None = None,
+    ) -> tuple[list[Position], str]:
+        """把 open_id 落到主管行与职位快照上，并写留痕；返回（职位, 给主管的回话）。"""
+        from_state = supervisor.code
+        supervisor.bound_open_id = open_id
+        if chat_id:
+            supervisor.chat_id = chat_id
+        await self.session.flush()
+
+        # 职位行上的 supervisor_open_id 是冗余字段（历史代码靠它找主管），
+        # 绑定后立刻对齐，避免「绑定成功但派发还发到旧号」这种半截状态。
+        positions = await self._positions_of(supervisor)
+        for position in positions:
+            position.supervisor_open_id = open_id
+        await self.session.flush()
+
+        await self.events.record(
+            "supervisor.bound",
+            actor=Actor.SUPERVISOR if source == "feishu_group_claim" else Actor.HR,
+            object_type="supervisor",
+            object_id=supervisor.id,
+            detail={
+                "code": from_state,
+                "department": supervisor.department,
+                "open_id": open_id,
+                "chat_id": chat_id,
+                "positions": [p.code for p in positions],
+                "source": source,
+                "request_event_id": request_event_id,
+            },
+            note=(
+                "主管在群里自助绑定飞书账号"
+                if source == "feishu_group_claim"
+                else "HR 确认绑定申请后生效"
+            ),
+        )
+
+        reply = (
+            f"已绑定：{supervisor.department}主管（{supervisor.title or supervisor.name}）。\n"
+            f"名下在招职位 {len(positions)} 个"
+            + (f"：{'、'.join(p.title for p in positions)}" if positions else "")
+            + "。之后直接跟我说「通知某某，某天某点面试」就行。"
+        )
+        return positions, reply
 
     async def _try_bind_supervisor(
         self, inbound: InboundMessage, *, current: Supervisor | None = None
@@ -1604,46 +2216,78 @@ class FeedbackService:
             )
             return FeedbackOutcome(handled=True, action="bind_conflict", reply_text=notice)
 
-        from_state = supervisor.code
-        supervisor.bound_open_id = open_id
-        if inbound.thread_id:
-            supervisor.chat_id = inbound.thread_id
-        await self.session.flush()
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
 
-        # 职位行上的 supervisor_open_id 是冗余字段（历史代码靠它找主管），
-        # 绑定后立刻对齐，避免「绑定成功但派发还发到旧号」这种半截状态。
-        positions = await self._positions_of(supervisor)
-        for position in positions:
-            position.supervisor_open_id = open_id
-        await self.session.flush()
+        # G-07：首次绑定默认要 HR 确认。确认前**不写** bound_open_id：
+        # 申请人仍是被 `_resolve_supervisor` 认不出的陌生人，说任何排期指令都会被拒绝。
+        if self.settings.supervisor_binding_require_hr_confirm and hr_open_id:
+            existing = await self._pending_bind_requests()
+            already = next(
+                (
+                    event
+                    for event in existing
+                    if str((event.detail or {}).get("code") or "") == supervisor.code
+                    and str((event.detail or {}).get("open_id") or "") == open_id
+                ),
+                None,
+            )
+            if already is not None:
+                notice = f"你申请绑定「{supervisor.department}」已经提交，请等 HR 确认。"
+                await self.notification.notify_supervisor(open_id, notice, kind="bind_pending_repeat")
+                return FeedbackOutcome(
+                    handled=True,
+                    action="bind_pending",
+                    detail={"department": supervisor.department, "pending": True},
+                    reply_text=notice,
+                )
 
-        await self.events.record(
-            "supervisor.bound",
-            actor=Actor.SUPERVISOR,
-            object_type="supervisor",
-            object_id=supervisor.id,
-            detail={
-                "code": from_state,
-                "department": supervisor.department,
-                "open_id": open_id,
-                "chat_id": inbound.thread_id,
-                "positions": [p.code for p in positions],
-                "source": "feishu_group_claim",
-            },
-            note="主管在群里自助绑定飞书账号",
-        )
+            request = await self.events.record(
+                "supervisor.bind_requested",
+                actor=Actor.SUPERVISOR,
+                object_type="supervisor",
+                object_id=supervisor.id,
+                detail={
+                    "code": supervisor.code,
+                    "department": supervisor.department,
+                    "open_id": open_id,
+                    "chat_id": inbound.thread_id or "",
+                },
+                note="主管申请自助绑定，等待 HR 确认",
+            )
+            notice = (
+                f"收到，你申请绑定「{supervisor.department}」。\n"
+                "需要 HR 确认后才生效（确认前不会收到简历，也不会执行排期）。"
+            )
+            await self.notification.notify_supervisor(open_id, notice, kind="bind_pending")
+            await self.notification.notify_supervisor(
+                hr_open_id,
+                f"「{supervisor.department}」有人申请绑定飞书账号（{supervisor.name}，…{open_id[-6:]}）。\n"
+                f"确认请回复「同意绑定{supervisor.department}」，"
+                f"不同意请回复「拒绝绑定{supervisor.department}」。",
+                kind="bind_request_hr",
+            )
+            logger.info(
+                "supervisor.bind_requested",
+                extra=log_extra(code=supervisor.code, open_id=open_id[-8:], request_event_id=request.id),
+            )
+            return FeedbackOutcome(
+                handled=True,
+                action="bind_pending",
+                detail={
+                    "department": supervisor.department,
+                    "pending": True,
+                    "request_event_id": request.id,
+                },
+                reply_text=notice,
+            )
 
-        reply = (
-            f"已绑定：{supervisor.department}主管（{supervisor.title or supervisor.name}）。\n"
-            f"名下在招职位 {len(positions)} 个"
-            + (f"：{'、'.join(p.title for p in positions)}" if positions else "")
-            + "。之后直接跟我说「通知某某，某天某点面试」就行。"
+        positions, reply = await self._apply_binding(
+            supervisor, open_id, inbound.thread_id or "", source="feishu_group_claim"
         )
         await self.notification.notify_supervisor(
             open_id, reply, thread_key=f"bind:{open_id}", kind="bind_ok"
         )
-        # 群里谁都能发这句话，绑错了 HR 得知道：抄送一句给 HR（配了才发）。
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        # 没开确认闸门时（未配 HR 或显式关闭），绑错也得让 HR 事后看得见。
         if hr_open_id and hr_open_id != open_id:
             await self.notification.notify_supervisor(
                 hr_open_id,
@@ -1653,7 +2297,7 @@ class FeedbackService:
             )
         logger.info(
             "supervisor.bound",
-            extra=log_extra(code=from_state, open_id=open_id[-8:], positions=len(positions)),
+            extra=log_extra(code=supervisor.code, open_id=open_id[-8:], positions=len(positions)),
         )
         return FeedbackOutcome(
             handled=True,

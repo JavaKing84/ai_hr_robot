@@ -66,6 +66,26 @@ async def feishu_webhook(request: Request, services: Services = Depends(get_serv
                 detail={"action": outcome.action, **outcome.detail, "reply": outcome.reply_text[:200]},
             )
 
+    # 文件消息（主管直接发简历）：取 file_key → 校验 → 下载 → 入库。
+    # 校验/下载/入库统一在 FeedbackService 里做，主动拉群走同一条路径。
+    file_key = _file_key(payload)
+    if file_key and not inbound.text:
+        outcome = await services.feedback.handle_file_message(
+            inbound,
+            file_key=file_key,
+            filename=_file_name(payload),
+            size=_file_size(payload),
+            download=lambda message_id, key: client.download_resource(
+                message_id, key, resource_type="file"
+            ),
+        )
+        return FeishuWebhookResponse(
+            ok=True,
+            event_type=event_type,
+            handled=outcome.handled,
+            detail={"action": outcome.action, **outcome.detail, "reply": outcome.reply_text[:200]},
+        )
+
     outcome = await services.feedback.handle(inbound)
     return FeishuWebhookResponse(
         ok=True,
@@ -85,3 +105,31 @@ def _image_key(payload: dict[str, Any]) -> str:
         return str(json.loads(raw).get("image_key") or "")
     except (TypeError, ValueError):
         return ""
+
+
+def _file_content(payload: dict[str, Any]) -> dict[str, Any]:
+    """飞书文件消息的 content：``{"file_key": ..., "file_name": ..., "file_size": ...}``。"""
+    message = (payload.get("event") or {}).get("message") or {}
+    if (message.get("message_type") or "") != "file":
+        return {}
+    raw = message.get("content") or "{}"
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _file_key(payload: dict[str, Any]) -> str:
+    return str(_file_content(payload).get("file_key") or "")
+
+
+def _file_name(payload: dict[str, Any]) -> str:
+    return str(_file_content(payload).get("file_name") or "")
+
+
+def _file_size(payload: dict[str, Any]) -> int:
+    try:
+        return int(_file_content(payload).get("file_size") or 0)
+    except (TypeError, ValueError):
+        return 0

@@ -147,6 +147,8 @@ async def test_hr_can_unbind_a_department(session, client, synced, settings) -> 
     这句话背后必须有真实实现，否则指引等于骗人。
     """
     settings.hr_feishu_open_id = "ou_mock_hr"
+    # 本用例只验证「解绑」权限，先把首次绑定的 HR 确认闸门关掉
+    settings.supervisor_binding_require_hr_confirm = False
     await _unbind(session, "产品部")
     bind = feishu_text_event(open_id=PRODUCT_OPEN_ID, text="绑定产品部", message_id="om_ub_1")
     assert (await client.post("/api/v1/feishu/webhook", json=bind)).json()["detail"]["action"] == "supervisor_bound"
@@ -171,6 +173,7 @@ async def test_hr_can_unbind_a_department(session, client, synced, settings) -> 
 async def test_only_hr_can_unbind(session, client, synced, settings) -> None:
     """别人喊「解绑」不算数——绑错部门等于把简历发错人，摘号必须是 HR 的动作。"""
     settings.hr_feishu_open_id = "ou_mock_hr"
+    settings.supervisor_binding_require_hr_confirm = False
     await _unbind(session, "产品部")
     bind = feishu_text_event(open_id=PRODUCT_OPEN_ID, text="绑定产品部", message_id="om_ub_3")
     await client.post("/api/v1/feishu/webhook", json=bind)
@@ -278,4 +281,48 @@ async def test_unbound_supervisor_in_direct_push_fails_loudly(session, client, s
     ).scalars().all()
     assert len(rows) == 1
     assert rows[0].detail["department"] == "技术部"
+
+
+async def test_first_bind_requires_hr_confirmation(session, client, synced, settings) -> None:
+    """G-07：首次绑定先挂起，HR 确认前申请人既收不到简历、也不能排期。"""
+    settings.hr_feishu_open_id = "ou_mock_hr"
+    await _unbind(session, "产品部")
+
+    bind = feishu_text_event(open_id=PRODUCT_OPEN_ID, text="绑定产品部", message_id="om_appr_1")
+    body = (await client.post("/api/v1/feishu/webhook", json=bind)).json()
+    assert body["detail"]["action"] == "bind_pending"
+    await session.commit()
+    assert (await _supervisor(session, "产品部")).bound_open_id is None
+
+    # 确认前仍是「陌生人」：说排期指令会被拒绝，不会发出任何面试通知。
+    schedule = feishu_text_event(
+        open_id=PRODUCT_OPEN_ID, text="通知张三，明天下午3点面试", message_id="om_appr_2"
+    )
+    assert (
+        await client.post("/api/v1/feishu/webhook", json=schedule)
+    ).json()["detail"]["action"] == "supervisor_unknown"
+
+    approve = feishu_text_event(
+        open_id="ou_mock_hr", text="同意绑定产品部", message_id="om_appr_3"
+    )
+    body = (await client.post("/api/v1/feishu/webhook", json=approve)).json()
+    assert body["detail"]["action"] == "supervisor_bound"
+    await session.commit()
+    assert (await _supervisor(session, "产品部")).bound_open_id == PRODUCT_OPEN_ID
+
+
+async def test_hr_can_reject_binding(session, client, synced, settings) -> None:
+    settings.hr_feishu_open_id = "ou_mock_hr"
+    await _unbind(session, "产品部")
+
+    bind = feishu_text_event(open_id=PRODUCT_OPEN_ID, text="绑定产品部", message_id="om_rej_1")
+    assert (await client.post("/api/v1/feishu/webhook", json=bind)).json()["detail"]["action"] == "bind_pending"
+
+    reject = feishu_text_event(
+        open_id="ou_mock_hr", text="拒绝绑定产品部", message_id="om_rej_2"
+    )
+    body = (await client.post("/api/v1/feishu/webhook", json=reject)).json()
+    assert body["detail"]["action"] == "bind_rejected"
+    await session.commit()
+    assert (await _supervisor(session, "产品部")).bound_open_id is None
 

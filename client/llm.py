@@ -27,6 +27,7 @@ from typing import Any
 from config.settings import Settings
 from core.exceptions import ExternalServiceError, LLMUnavailable
 from core.logging import get_logger
+from core.pii import redact_pii_with_stats
 
 # litellm 冷启动会去 GitHub 拉价格表（国内必超时），且默认把调用日志打到 stdout。
 # 这两行必须在 import litellm 之前生效。
@@ -149,6 +150,18 @@ class LLMClient:
                 }
             )
         return ordered
+
+    def _redact_for_model(self, text: str) -> str:
+        """外部模型调用前脱敏；本地模型（LLM_MODE=local）原样发送。
+
+        只记录命中计数，不记录原值——日志本身就是常见的泄漏面。
+        """
+        if not text or not self.settings.pii_redaction_enabled:
+            return text
+        cleaned, stats = redact_pii_with_stats(text)
+        if stats:
+            logger.info("llm.request_redacted", extra={"redactions": stats})
+        return cleaned
 
     # ------------------------------------------------------------------ 调用
     async def _complete_raw(
@@ -318,6 +331,7 @@ class LLMClient:
         if not providers:
             raise LLMUnavailable("未配置任何 LLM 供应商（LLM_PROVIDERS / LLM_MODEL 均为空）")
 
+        user = self._redact_for_model(user)
         last_error: Exception | None = None
         for provider in providers:
             # 同一家最多试两次：第一次返回的 JSON 不合法时加倍 max_tokens 再来一次。
@@ -445,6 +459,7 @@ class LLMClient:
         if not providers:
             raise LLMUnavailable("未配置任何 LLM 供应商（LLM_PROVIDERS / LLM_MODEL 均为空）")
 
+        user = self._redact_for_model(user)
         last_error: Exception | None = None
         for provider in providers:
             try:

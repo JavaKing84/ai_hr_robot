@@ -29,6 +29,8 @@ LOCK_DAILY_CYCLE = 918_001
 LOCK_INBOUND_POLL = 918_002
 LOCK_MIGRATION = 918_003
 LOCK_FEISHU_POLL = 918_004
+#: 待确认超时提醒 + 面试前 24h/1h 提醒（G-03 / G-05）
+LOCK_FOLLOWUP = 918_005
 
 
 @asynccontextmanager
@@ -60,6 +62,8 @@ async def advisory_lock(engine: AsyncEngine, key: int, *, name: str = "") -> Asy
 
 __all__ = [
     "LOCK_DAILY_CYCLE",
+    "LOCK_FEISHU_POLL",
+    "LOCK_FOLLOWUP",
     "LOCK_INBOUND_POLL",
     "LOCK_MIGRATION",
     "advisory_lock",

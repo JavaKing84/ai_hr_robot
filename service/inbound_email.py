@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,6 +29,7 @@ from model.candidate import Candidate, CandidateStatus
 from model.event import Actor
 from model.message import Channel, Direction, Message
 from model.position import Position
+from repository.candidate import CandidateRepository
 from repository.event import EventRepository
 from repository.message import MessageRepository
 from schema.candidate import EmailPollResponse
@@ -84,6 +86,7 @@ class InboundEmailService:
         self.mailbox_config = mailbox_config or MailboxConfig()
         self.events = EventRepository(session)
         self.messages = MessageRepository(session)
+        self.candidates = CandidateRepository(session)
 
     # ------------------------------------------------------------------ 轮询
     async def poll_once(self, *, cycle_id: int | None = None) -> EmailPollResponse:
@@ -142,6 +145,12 @@ class InboundEmailService:
                 handled=False,
                 detail={"reason": "这是机器人自己发出的邮件回流，不再当作主管/候选人的消息"},
             )
+
+        # 退信（G-08）：必须先于线程匹配。退信的发件人是 MAILER-DAEMON，
+        # 不先拦下来，它会掉进「陌生人消息」被忽略——而「以为发了其实没发」
+        # 恰恰是最需要人知道的一种失败。
+        if _is_bounce(email):
+            return await self._handle_bounce(email)
 
         match = await self.threads.match(email)
         # 双保险：即使线程匹配命中了主管/候选人，带简历附件的邮件也优先入库。
@@ -225,6 +234,86 @@ class InboundEmailService:
         )
         await self.session.commit()
         return InboundOutcome(kind="unmatched", handled=False, detail={"reason": match.reason})
+
+    # -------------------------------------------------------- 退信
+    async def _handle_bounce(self, email: InboundEmail) -> InboundOutcome:
+        """解析退信：找到原收件人，写事件、通知 HR，进入异常列表（G-08）。"""
+        recipients = _bounce_recipients(email, (self.settings.hr_mailbox or "").strip())
+        matched: list[Candidate] = []
+        for address in recipients:
+            candidate = await self.candidates.find_by_email(address)
+            if candidate is not None and all(item.id != candidate.id for item in matched):
+                matched.append(candidate)
+
+        await self.messages.add(
+            Message(
+                channel=Channel.EMAIL,
+                direction=Direction.INBOUND,
+                sender=email.from_address,
+                recipient=", ".join(email.to_addresses),
+                subject=email.subject,
+                body=email.body_text,
+                external_id=email.message_id,
+                thread_key=email.in_reply_to or email.message_id,
+                status="received",
+                received_at=email.received_at,
+                raw={"bounce": True, "recipients": recipients},
+            )
+        )
+
+        for candidate in matched:
+            await self.events.record(
+                "email.bounced",
+                actor=Actor.SYSTEM,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=candidate.status,
+                to_state=candidate.status,
+                detail={
+                    "recipient": candidate.email,
+                    "subject": email.subject,
+                    "message_id": email.message_id,
+                    "body": email.body_text[:500],
+                },
+                note="邮件退信：收件邮箱可能无效，已进入异常列表",
+            )
+
+        if matched:
+            names = "、".join(
+                f"{candidate.name or '候选人'}（{candidate.email}）" for candidate in matched
+            )
+            text = (
+                f"收到退信：{names} 的邮箱可能无效。\n"
+                "对应面试通知/改期邮件没有送达，请核对邮箱后人工补发。"
+            )
+        else:
+            text = (
+                "收到一封退信，但没能对应到库里的候选人。\n"
+                f"原收件人：{'、'.join(recipients) or '（无法解析）'}\n"
+                f"主题：{email.subject or '（无）'}"
+            )
+        await self.notification.alert_hr(
+            text,
+            kind="email_bounced",
+            candidate_id=matched[0].id if matched else None,
+        )
+        await self.session.commit()
+        logger.warning(
+            "inbound.bounced",
+            extra=log_extra(
+                message_id=email.message_id,
+                recipients=recipients,
+                candidates=[candidate.id for candidate in matched],
+            ),
+        )
+        return InboundOutcome(
+            kind="bounce",
+            handled=bool(matched),
+            detail={
+                "recipients": recipients,
+                "candidates": [candidate.name for candidate in matched],
+            },
+        )
 
     # -------------------------------------------------------- 候选人回信
     async def _handle_candidate_reply(self, email: InboundEmail, match: ThreadMatch) -> InboundOutcome:
@@ -352,6 +441,55 @@ def _is_resume_email(email: InboundEmail) -> bool:
     if len(text.strip()) < 120:
         return False
     return sum(1 for hint in _RESUME_HINTS if hint in text) >= 2
+
+
+# ------------------------------------------------------------------ 退信识别
+_BOUNCE_SENDER_HINTS = ("mailer-daemon", "postmaster", "mail delivery subsystem")
+_BOUNCE_SUBJECT_HINTS = (
+    "undelivered",
+    "delivery status notification",
+    "mail delivery failed",
+    "returned mail",
+    "failure notice",
+    "退信",
+    "投递失败",
+    "无法投递",
+)
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_FINAL_RECIPIENT_RE = re.compile(
+    r"(?:Final-Recipient|Original-Recipient)\s*:\s*rfc822\s*;\s*([^\s;<>]+)", re.IGNORECASE
+)
+
+
+def _is_bounce(email: InboundEmail) -> bool:
+    sender = (email.from_address or "").lower()
+    if any(hint in sender for hint in _BOUNCE_SENDER_HINTS):
+        return True
+    subject = (email.subject or "").lower()
+    return any(hint in subject for hint in _BOUNCE_SUBJECT_HINTS)
+
+
+def _bounce_recipients(email: InboundEmail, own_address: str = "") -> list[str]:
+    """从退信正文里提取原收件人，按出现顺序去重。"""
+    text = f"{email.subject}\n{email.body_text}"
+    found = [match.strip() for match in _FINAL_RECIPIENT_RE.findall(text)]
+    found += _ADDRESS_RE.findall(text)
+
+    own = own_address.strip().lower()
+    blocked = set(_BOUNCE_SENDER_HINTS)
+    ordered: list[str] = []
+    for address in found:
+        value = address.strip().strip("<>").lower()
+        if not value or "@" not in value:
+            continue
+        if own and value == own:
+            continue
+        if any(hint in value for hint in blocked):
+            continue
+        if value in ordered:
+            continue
+        ordered.append(value)
+    return ordered
 
 
 __all__ = ["InboundEmailService", "InboundOutcome"]

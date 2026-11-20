@@ -53,13 +53,15 @@ async def tick(since: int, dry_run: bool, limit: int) -> int:
             services = build_services(session, container)
             for item in items:
                 text = (item.get("text") or "").strip()
-                if not text:
+                file_key = item.get("file_key") or ""
+                if not text and not file_key:
                     continue
                 sender = item.get("sender_id") or ""
                 # 库里存的是 UTC naive，直接 %H:%M:%S 打印出来会比群里实际时间早 8 小时，
                 # 排查时对不上「他到底几点说的」。统一换算成本地时区再打。
                 stamp = format_datetime(item["received_at"], settings.timezone, "%H:%M:%S")
-                print(f"  [{stamp}] {sender[-8:]}：{text}")
+                shown = text or f"[文件] {item.get('file_name') or file_key}"
+                print(f"  [{stamp}] {sender[-8:]}：{shown}")
                 if dry_run:
                     continue
                 if await services.messages.seen_inbound("feishu", item["message_id"]):
@@ -67,7 +69,18 @@ async def tick(since: int, dry_run: bool, limit: int) -> int:
                     continue
                 inbound = container.feishu.to_inbound_message(item)
                 try:
-                    outcome = await services.feedback.handle(inbound)
+                    if file_key:
+                        outcome = await services.feedback.handle_file_message(
+                            inbound,
+                            file_key=file_key,
+                            filename=item.get("file_name") or "",
+                            size=int(item.get("file_size") or 0),
+                            download=lambda mid, key: container.feishu.download_resource(
+                                mid, key, resource_type="file"
+                            ),
+                        )
+                    else:
+                        outcome = await services.feedback.handle(inbound)
                 except Exception as exc:  # noqa: BLE001
                     await session.rollback()
                     print(f"      ↳ 处理异常：{type(exc).__name__}: {exc}")

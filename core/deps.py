@@ -166,6 +166,7 @@ def build_services(session: AsyncSession, container: Container | None = None) ->
         company=company.company,
         mailbox_config=company.mailbox,
         llm=llm,
+        ingestion=ingestion,
     )
     inbound = InboundEmailService(
         session,

@@ -402,6 +402,61 @@ async def funnel_stats(
     return payload
 
 
+@router.get("/screening/evaluation", summary="筛选质量评估（precision/recall/误杀样本）")
+async def screening_evaluation(
+    limit: int = Query(2000, ge=1, le=10000, description="最多回放多少位候选人"),
+    services: Services = Depends(get_services),
+) -> dict:
+    """用「HR/主管实际结论」反推筛选准确率，并列出误杀/误放样本（G-09）。"""
+    from service.evaluation import build_report, collect_samples
+
+    samples = await collect_samples(services.session, limit=limit)
+    return build_report(samples)
+
+
+@router.get("/anomalies", summary="异常列表：发送失败 / 退信 / 待确认超时")
+async def anomalies(
+    limit: int = Query(50, ge=1, le=500),
+    services: Services = Depends(get_services),
+) -> dict:
+    """把「以为发了其实没发」的几类问题集中到一个只读视图（G-03 / G-08）。"""
+    failed = await services.messages.list_failed_outbound(channel="email")
+    bounces = await services.events.list_recent(limit=limit, action="email.bounced")
+    timeouts = await services.events.list_recent(
+        limit=limit, action="interview.pending_timeout_reminded"
+    )
+    return {
+        "failed_outbound": [
+            {
+                "id": record.id,
+                "recipient": record.recipient,
+                "subject": record.subject,
+                "error": record.error,
+                "created_at": record.created_at.isoformat() if record.created_at else None,
+            }
+            for record in failed[-limit:]
+        ],
+        "bounces": [
+            {
+                "id": event.id,
+                "candidate_id": event.object_id,
+                "detail": event.detail or {},
+                "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
+            }
+            for event in bounces
+        ],
+        "pending_timeouts": [
+            {
+                "id": event.id,
+                "candidate_id": event.object_id,
+                "detail": event.detail or {},
+                "occurred_at": event.occurred_at.isoformat() if event.occurred_at else None,
+            }
+            for event in timeouts
+        ],
+    }
+
+
 def _ingest_response(outcome) -> IngestResponse:
     candidate = outcome.candidate
     if candidate is None:

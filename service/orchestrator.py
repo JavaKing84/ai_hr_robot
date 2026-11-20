@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import Settings
 from core.exceptions import ConflictError, NotFoundError
 from core.logging import get_logger, log_extra
-from core.timeparse import now_local, now_utc_naive
+from core.timeparse import format_interview_time, now_local, now_utc_naive
 from model.candidate import Candidate, CandidateStatus
 from model.event import Actor
 from model.message import Channel, Direction, Message
@@ -30,6 +30,19 @@ from service.ingestion import IngestionService
 from service.notification import NotificationService
 
 logger = get_logger(__name__)
+
+
+def reminder_window_hours(remaining_hours: float) -> int | None:
+    """还剩多少小时 → 该发哪个提醒窗口（24h / 1h），都不匹配返回 None。
+
+    窗口取「约」而不是精确相等：定时任务每 15 分钟跑一次，
+    精确相等会让提醒永远错过。
+    """
+    if 23.0 <= remaining_hours <= 25.0:
+        return 24
+    if 0.5 <= remaining_hours <= 1.5:
+        return 1
+    return None
 
 
 class Orchestrator:
@@ -347,6 +360,129 @@ class Orchestrator:
             extra=log_extra(processed=response.processed, ignored=response.ignored, failed=response.failed),
         )
         return response
+
+    # --------------------------------------- 待确认超时提醒（G-03 / P0-D）
+    async def remind_stale_pending_notices(self, *, now: datetime | None = None) -> int:
+        """扫描挂起超过阈值的面试通知，在飞书提醒 HR 一次（同一条只提醒一次）。
+
+        为什么需要：``interview_pending_confirm`` 是个「等人」的状态，
+        HR 漏看一次，候选人就永远卡在「面试通知待确认」——没有超时提醒时，
+        系统看起来一切正常，实际上一个面试都没发出去。
+        """
+        timeout_hours = float(self.settings.interview_confirm_timeout_hours or 0)
+        if timeout_hours <= 0:
+            return 0
+        now_utc = now or now_utc_naive()
+        cutoff = now_utc - timedelta(hours=timeout_hours)
+
+        pending = await self.notification.pending_interview_notices()
+        reminded = 0
+        for record in pending:
+            created = record.created_at or record.sent_at
+            if created is None or created > cutoff:
+                continue
+            if record.candidate_id is None:
+                continue
+            candidate = await self.session.get(Candidate, record.candidate_id)
+            if candidate is None:
+                continue
+
+            # 幂等：同一条草稿（external_id）只提醒一次。
+            events = await self.events.list_for_object("candidate", candidate.id)
+            already = any(
+                event.action == "interview.pending_timeout_reminded"
+                and str((event.detail or {}).get("message_id") or "") == record.external_id
+                for event in events
+            )
+            if already:
+                continue
+
+            position = (
+                await self.session.get(Position, record.position_id)
+                if record.position_id
+                else None
+            )
+            when = (
+                format_interview_time(candidate.interview_time, self.settings.timezone)
+                if candidate.interview_time
+                else "时间待定"
+            )
+            waited = (now_utc - created).total_seconds() / 3600
+            text = (
+                f"面试通知已挂起 {waited:.1f} 小时未确认：\n"
+                f"- 候选人：{candidate.name or '未命名'}（{candidate.email or '缺邮箱'}）\n"
+                f"- 岗位：{position.title if position else '（未归位）'}\n"
+                f"- 面试时间：{when}\n"
+                "回复「确认」发送，或回复「取消」作废。超过 2 小时未处理的会在这里提醒你。"
+            )
+            await self.notification.alert_hr(
+                text,
+                kind="interview_confirm_timeout",
+                candidate_id=candidate.id,
+                position_id=position.id if position else None,
+            )
+            await self.events.record(
+                "interview.pending_timeout_reminded",
+                actor=Actor.SYSTEM,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=candidate.status,
+                to_state=candidate.status,
+                detail={
+                    "message_id": record.external_id,
+                    "waited_hours": round(waited, 2),
+                    "threshold_hours": timeout_hours,
+                },
+                note="待确认面试通知超时：已提醒 HR，同一条不再重复提醒",
+            )
+            reminded += 1
+        await self.session.commit()
+        if reminded:
+            logger.info("interview.pending_timeout_reminded", extra=log_extra(count=reminded))
+        return reminded
+
+    # --------------------------------------- 面试提醒（G-05 / P1-D）
+    async def send_interview_reminders(self, *, now: datetime | None = None) -> int:
+        """面试前 24h / 1h 给候选人发邮件提醒，同一场面试每个窗口只发一次。"""
+        now_utc = now or now_utc_naive()
+        sent = 0
+        for candidate in await self.candidates.list_interview_scheduled():
+            if (
+                candidate.status != CandidateStatus.INTERVIEW_NOTIFIED
+                or candidate.interview_time is None
+                or not candidate.position_id
+                or not candidate.email
+            ):
+                continue
+            remaining_hours = (
+                candidate.interview_time - now_utc
+            ).total_seconds() / 3600
+            window = reminder_window_hours(remaining_hours)
+            if window is None:
+                continue
+
+            events = await self.events.list_for_object("candidate", candidate.id)
+            current_time = candidate.interview_time.isoformat()
+            if any(
+                event.action == "interview.reminder_sent"
+                and int((event.detail or {}).get("window_hours") or 0) == window
+                and str((event.detail or {}).get("interview_time") or "") == current_time
+                for event in events
+            ):
+                continue
+
+            position = await self.session.get(Position, candidate.position_id)
+            if position is None:
+                continue
+            result = await self.notification.send_interview_reminder(
+                candidate, position, window_hours=window
+            )
+            if result.ok:
+                sent += 1
+        await self.session.commit()
+        if sent:
+            logger.info("interview.reminders_sent", extra=log_extra(count=sent))
+        return sent
 
     @staticmethod
     def _count_status(candidates, status: str) -> int:

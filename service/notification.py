@@ -38,6 +38,7 @@ from repository.event import EventRepository
 from repository.message import MessageRepository
 from schema.candidate import PackageDispatchResult
 from schema.config import CompanyInfo, MailboxConfig
+from service.calendar import build_interview_ics
 
 logger = get_logger(__name__)
 
@@ -598,6 +599,7 @@ class NotificationService:
         # 幂等键（§4-A.1a）：默认仍由 mailbox.new_message_id() 生成；补发时复用原 Message-ID
         message_id = message_id or self.mailbox.new_message_id()
         reply_to = self.mailbox.reply_address(token)
+        ics = self._interview_ics(candidate, position, interview_time, place)
 
         # 幂等防重：同一 Message-ID 已成功发出（sent/mocked）→ 跳过，绝不发第二封
         delivered = await self.messages.find_delivered(message_id)
@@ -628,6 +630,7 @@ class NotificationService:
             body_html=markdown_to_html(body),
             message_id=message_id,
             reply_to=reply_to,
+            attachments=[ics] if ics else [],
         )
         if thread is None:
             thread = await self.threads.create(
@@ -686,6 +689,14 @@ class NotificationService:
             logger.warning(
                 "interview.notice.send_failed",
                 extra=log_extra(candidate_id=candidate.id, message_id=message_id, error=result.error),
+            )
+            await self.alert_hr(
+                f"面试通知发送失败：{candidate.name or '候选人'}（{candidate.email}），"
+                f"原因：{result.error or '未知'}。\n"
+                "状态没有推进，系统会在下一轮自动重试；如果连续失败，请检查邮箱地址。",
+                kind="interview_notice_failed",
+                candidate_id=candidate.id,
+                position_id=position.id,
             )
         await self.session.commit()
         return NoticeResult(ok=result.ok, message_id=message_id, detail=result.error)
@@ -1116,6 +1127,26 @@ class NotificationService:
             position = await self.session.get(Position, candidate.position_id)
             if position is None:
                 continue
+            # G-08：补发有上限。同一封邮件反复失败时，继续自动重试只会掩盖
+            # 「邮箱地址本身无效」，把问题留在日志里没人看。
+            attempts = await self.messages.count_failed(record.external_id)
+            if attempts > max(0, int(self.settings.outbound_max_retry)):
+                logger.warning(
+                    "retry.notice.exhausted",
+                    extra=log_extra(
+                        message_id=record.external_id,
+                        candidate_id=candidate.id,
+                        attempts=attempts,
+                    ),
+                )
+                await self.alert_hr(
+                    f"面试通知连续 {attempts} 次发送失败：{candidate.name or '候选人'}"
+                    f"（{candidate.email}）。已停止自动重试，请核对邮箱地址后人工补发。",
+                    kind="interview_notice_retry_exhausted",
+                    candidate_id=candidate.id,
+                    position_id=position.id,
+                )
+                continue
             result = await self.send_interview_notice(
                 candidate, position, interview_time=candidate.interview_time, message_id=record.external_id
             )
@@ -1180,6 +1211,139 @@ class NotificationService:
         await self.session.commit()
         return resent
 
+    # ------------------------------------------------- 面试提醒（24h / 1h）
+    def _interview_ics(
+        self,
+        candidate: Candidate,
+        position: Position,
+        interview_time: datetime,
+        location: str,
+    ) -> MailAttachment | None:
+        if not candidate.email:
+            return None
+        uid = (
+            f"candidate-{candidate.id or 0}-"
+            f"{interview_time.strftime('%Y%m%dT%H%M')}@ai-hr"
+        )
+        content = build_interview_ics(
+            uid=uid,
+            candidate_name=candidate.name or "候选人",
+            candidate_email=candidate.email,
+            position_title=position.title,
+            company_name=self.company.name,
+            start_utc=interview_time,
+            location=location,
+            hr_email=self.settings.hr_mailbox,
+            hr_name=self.company.hr_name or "HR",
+        )
+        return MailAttachment(
+            filename=f"面试邀请-{candidate.name or '候选人'}.ics",
+            content_type="text/calendar; charset=UTF-8",
+            data=content.encode("utf-8"),
+        )
+
+    async def send_interview_reminder(
+        self,
+        candidate: Candidate,
+        position: Position,
+        *,
+        window_hours: int,
+    ) -> NoticeResult:
+        """面试前 24h / 1h 的邮件提醒；失败立即重试一次（G-05）。"""
+        if not candidate.email or candidate.interview_time is None:
+            return NoticeResult(ok=False, detail="候选人缺邮箱或面试时间")
+        when = format_interview_time(candidate.interview_time, self.settings.timezone)
+        place = (
+            candidate.interview_location
+            or self.mailbox_config.interview_location
+            or "地点待定"
+        )
+        body = self.render(
+            "interview_reminder.md",
+            candidate_name=candidate.name or "候选人",
+            company_name=self.company.name,
+            position_title=position.title,
+            interview_time=when,
+            location=place,
+            window_hours=window_hours,
+            hr_contact=self.company.hr_contact
+            or f"{self.company.hr_name}（{self.company.hr_title}）",
+            hr_signature=self._signature(),
+        )
+        subject = (
+            f"面试提醒（还有 {window_hours} 小时） | {self.company.name} | "
+            f"{position.title} | {when}"
+        )
+
+        thread = await self.threads.find_for_candidate(
+            candidate.id, kind=ThreadKind.INTERVIEW_NOTICE
+        )
+        token = thread.token if thread else uuid.uuid4().hex[:16]
+        reply_to = self.mailbox.reply_address(token)
+        ics = self._interview_ics(
+            candidate, position, candidate.interview_time, place
+        )
+
+        result = None
+        sent_id = ""
+        # 重试一次：提醒本身失败不能再等下一轮，否则「1 小时前提醒」会变成
+        # 面试结束后才到。
+        for attempt in (1, 2):
+            sent_id = self.mailbox.new_message_id()
+            result = await self.mailbox.send(
+                to=candidate.email,
+                subject=subject,
+                body_text=body,
+                body_html=markdown_to_html(body),
+                message_id=sent_id,
+                reply_to=reply_to,
+                attachments=[ics] if ics else [],
+            )
+            if result.ok or attempt == 2:
+                break
+            logger.warning(
+                "interview.reminder.retry",
+                extra=log_extra(candidate_id=candidate.id, window=window_hours, error=result.error),
+            )
+
+        assert result is not None
+        await self._record_email_out(
+            recipient=candidate.email,
+            subject=subject,
+            body=body,
+            message_id=sent_id,
+            ok=result.ok,
+            error=result.error,
+            candidate_id=candidate.id,
+            position_id=position.id,
+            thread_key=thread.token if thread else "",
+        )
+        if result.ok:
+            await self.events.record(
+                "interview.reminder_sent",
+                actor=Actor.ROBOT,
+                object_type="candidate",
+                object_id=candidate.id,
+                from_state=candidate.status,
+                to_state=candidate.status,
+                detail={
+                    "window_hours": window_hours,
+                    "interview_time": candidate.interview_time.isoformat(),
+                    "message_id": sent_id,
+                },
+                note=f"面试前 {window_hours} 小时提醒已发送",
+            )
+        else:
+            await self.alert_hr(
+                f"面试提醒发送失败：{candidate.name or '候选人'}（{candidate.email}），"
+                f"原因：{result.error or '未知'}。请人工提醒候选人。",
+                kind="interview_reminder_failed",
+                candidate_id=candidate.id,
+                position_id=position.id,
+            )
+        await self.session.commit()
+        return NoticeResult(ok=result.ok, message_id=sent_id, detail=result.error)
+
     async def send_reschedule_confirmation(
         self,
         candidate: Candidate,
@@ -1211,6 +1375,7 @@ class NotificationService:
         message_id = self.mailbox.new_message_id()
         reply_to = self.mailbox.reply_address(token)
         references = list(thread.message_ids or []) if thread else []
+        ics = self._interview_ics(candidate, position, new_time, place)
 
         result = await self.mailbox.send(
             to=candidate.email,
@@ -1221,6 +1386,7 @@ class NotificationService:
             in_reply_to=references[-1] if references else "",
             references=references,
             reply_to=reply_to,
+            attachments=[ics] if ics else [],
         )
         if thread is None:
             thread = await self.threads.create(
@@ -1265,6 +1431,15 @@ class NotificationService:
             to_state=candidate.status,
             detail={"new_time": new_time.isoformat(), "old_time": old_time.isoformat() if old_time else None},
         )
+        if not result.ok:
+            await self.alert_hr(
+                f"改期确认邮件发送失败：{candidate.name or '候选人'}（{candidate.email}），"
+                f"原因：{result.error or '未知'}。\n"
+                "候选人和主管对时间的认知可能不一致，请人工联系候选人。",
+                kind="reschedule_notice_failed",
+                candidate_id=candidate.id,
+                position_id=position.id,
+            )
         await self.session.commit()
         return NoticeResult(ok=result.ok, message_id=message_id, detail=result.error)
 
@@ -1469,6 +1644,35 @@ class NotificationService:
             position_id=position.id,
             candidate_id=candidate.id,
             kind=f"candidate_{intent}",
+        )
+
+    # ------------------------------------------------------------------ 告警
+    async def alert_hr(
+        self,
+        text: str,
+        *,
+        kind: str = "alert",
+        candidate_id: int | None = None,
+        position_id: int | None = None,
+    ) -> NoticeResult:
+        """把需要人处理的问题甩到 HR 飞书上（G-08：发送失败/退信/重试耗尽）。
+
+        没配 HR 飞书号时只写日志：宁可少一条告警，也不能因为告警发不出去
+        把主流程带崩。
+        """
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not hr_open_id:
+            logger.warning(
+                "alert.hr_unconfigured",
+                extra=log_extra(kind=kind, text=text[:300]),
+            )
+            return NoticeResult(ok=False, detail="未配置 HR 飞书号，告警仅写日志")
+        return await self.notify_supervisor(
+            hr_open_id,
+            text,
+            kind=kind,
+            candidate_id=candidate_id,
+            position_id=position_id,
         )
 
     # ------------------------------------------------------------------ 留痕

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.threading import normalize_message_id
@@ -113,6 +113,19 @@ class MessageRepository(BaseRepository[Message]):
             .limit(1)
         )
         return result.scalars().first()
+
+    async def count_failed(self, external_id: str) -> int:
+        """同一 Message-ID 累计失败了几次（补发上限判断，G-08）。"""
+        if not external_id:
+            return 0
+        result = await self.session.execute(
+            select(func.count(Message.id)).where(
+                Message.external_id == external_id,
+                Message.direction == Direction.OUTBOUND,
+                Message.status == "failed",
+            )
+        )
+        return int(result.scalar() or 0)
 
     async def list_failed_outbound(self, *, channel: str) -> list[Message]:
         """失败的出站记录（补发入口的数据源，按 id 升序）。"""

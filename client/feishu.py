@@ -687,6 +687,14 @@ class FeishuClient:
         # 否则下游按「第一句是不是确认」判断会全部落到兜底分支。
         text = _strip_leading_mentions(text, mentions)
 
+        # 文件消息没有文本，但简历就在 content 里。主动拉取要能认出它，
+        # 否则 webhook 没打通的环境里主管发来的简历会被当成空消息跳过。
+        file_meta = _loads(content) if msg_type == "file" else {}
+        try:
+            file_size = int(file_meta.get("file_size") or 0)
+        except (TypeError, ValueError):
+            file_size = 0
+
         try:
             create_ms = int(getattr(item, "create_time", "0") or 0)
         except (TypeError, ValueError):
@@ -700,6 +708,9 @@ class FeishuClient:
             "content": content,
             "text": text,
             "mentions": mentions,
+            "file_key": str(file_meta.get("file_key") or ""),
+            "file_name": str(file_meta.get("file_name") or ""),
+            "file_size": file_size,
             "create_time_ms": create_ms,
             "received_at": _event_time(create_ms),
             "chat_id": getattr(item, "chat_id", "") or "",

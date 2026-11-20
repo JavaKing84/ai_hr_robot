@@ -126,6 +126,31 @@ class CandidateRepository(BaseRepository[Candidate]):
         )
         return list(result.scalars().all())
 
+    async def list_by_names_any(self, names: Sequence[str]) -> list[Candidate]:
+        """按姓名跨全部职位查人（用于识别「跨部门指令」）。"""
+        if not names:
+            return []
+        result = await self.session.execute(
+            select(Candidate).where(
+                Candidate.name.in_(list(names)),
+                self._not_deleted(),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def find_by_email(self, email: str) -> Candidate | None:
+        """按邮箱找候选人（退信归属用；投递邮箱通常唯一）。"""
+        value = (email or "").strip().lower()
+        if not value:
+            return None
+        result = await self.session.execute(
+            select(Candidate)
+            .where(Candidate.email.ilike(value), self._not_deleted())
+            .order_by(Candidate.id.desc())
+            .limit(1)
+        )
+        return result.scalars().first()
+
     async def list_interview_scheduled(self) -> list[Candidate]:
         result = await self.session.execute(
             select(Candidate)

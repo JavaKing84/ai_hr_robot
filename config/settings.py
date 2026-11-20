@@ -105,7 +105,8 @@ class Settings(BaseSettings):
     semantic_shadow: bool = False
 
     # LLM
-    llm_mode: Literal["auto", "live", "off"] = "auto"
+    #: local = 私有化/本地模型：数据不出机器，跳过 PII 脱敏；live/auto 走外部模型，调用前必须脱敏。
+    llm_mode: Literal["auto", "live", "off", "local"] = "auto"
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
@@ -118,6 +119,18 @@ class Settings(BaseSettings):
     llm_deep_analysis: bool = True
     #: 读招聘需求截图用的多模态模型（如 qwen2.5-vl / gpt-4o）；留空则图片只保存不识别
     llm_vision_model: str = ""
+
+    # ---------- 权限 / 可靠性 ----------
+    #: 主管首次自助绑定是否需要 HR 确认（G-07）。没配 HR 飞书号时自动退回「绑定即生效」。
+    supervisor_binding_require_hr_confirm: bool = True
+    #: 批量淘汰达到多少人需要二次确认（G-07 高危动作）。1 = 每次都要确认。
+    batch_reject_confirm_threshold: int = 3
+    #: 面试通知挂起超过多少小时未确认 → 提醒 HR 一次（G-03）。
+    interview_confirm_timeout_hours: float = 2.0
+    #: 同一个失败出站消息最多自动补发几次（G-08），超过后转人工并告警。
+    outbound_max_retry: int = 2
+    #: 「待确认超时 + 面试提醒」定时扫描间隔（分钟）。0 = 关闭。
+    followup_poll_minutes: int = 15
 
     # 邮件
     mail_mode: Literal["mock", "live", "off"] = "mock"
@@ -173,10 +186,20 @@ class Settings(BaseSettings):
     def llm_enabled(self) -> bool:
         if self.llm_mode == "off":
             return False
-        if self.llm_mode == "live":
+        if self.llm_mode in ("live", "local"):
             return True
         # auto：只要配了「多供应商链」或单供应商 key 就启用
         return bool(self.llm_provider_chain or self.openai_api_key)
+
+    @property
+    def llm_local(self) -> bool:
+        """私有化模型：数据不出机器，不需要（也不应该）为了合规牺牲抽取质量。"""
+        return self.llm_mode == "local"
+
+    @property
+    def pii_redaction_enabled(self) -> bool:
+        """外部模型调用前是否脱敏。本地模型时关闭。"""
+        return not self.llm_local
 
     @property
     def llm_provider_chain(self) -> list[dict[str, str]]:

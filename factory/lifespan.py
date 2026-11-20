@@ -29,6 +29,7 @@ from core.exceptions import ConfigurationError
 from core.locks import (
     LOCK_DAILY_CYCLE,
     LOCK_FEISHU_POLL,
+    LOCK_FOLLOWUP,
     LOCK_INBOUND_POLL,
     LOCK_MIGRATION,
     advisory_lock,
@@ -40,6 +41,7 @@ logger = get_logger(__name__)
 DAILY_JOB_ID = "hr_daily_cycle"
 INBOUND_JOB_ID = "hr_inbound_poll"
 FEISHU_JOB_ID = "hr_feishu_poll"
+FOLLOWUP_JOB_ID = "hr_followup"
 
 
 async def run_daily_job(container: Container) -> None:
@@ -67,6 +69,21 @@ async def poll_inbound_job(container: Container) -> None:
             except Exception:  # noqa: BLE001
                 await session.rollback()
                 logger.exception("job.inbound_failed")
+
+
+async def run_followup_job(container: Container) -> None:
+    """定时跟进：待确认超时提醒 HR + 面试前 24h/1h 提醒候选人（G-03 / G-05）。"""
+    async with advisory_lock(container.engine, LOCK_FOLLOWUP, name=FOLLOWUP_JOB_ID) as acquired:
+        if not acquired:
+            return
+        async with container.session_factory() as session:
+            try:
+                services = build_services(session, container)
+                await services.orchestrator.remind_stale_pending_notices()
+                await services.orchestrator.send_interview_reminders()
+            except Exception:  # noqa: BLE001 - 跟进任务失败不能拖垮调度器
+                await session.rollback()
+                logger.exception("job.followup_failed")
 
 
 async def poll_feishu_job(container: Container) -> None:
@@ -99,13 +116,26 @@ async def poll_feishu_job(container: Container) -> None:
                     continue
                 if container.settings.feishu_require_mention and not item.get("mentions"):
                     continue
-                if not (item.get("text") or "").strip():
+                file_key = item.get("file_key") or ""
+                # 文件消息没有文本：只看文本会把主管发来的简历整条跳过。
+                if not (item.get("text") or "").strip() and not file_key:
                     continue
                 if await services.messages.seen_inbound("feishu", message_id):
                     continue
                 inbound = container.feishu.to_inbound_message(item)
                 try:
-                    outcome = await services.feedback.handle(inbound)
+                    if file_key:
+                        outcome = await services.feedback.handle_file_message(
+                            inbound,
+                            file_key=file_key,
+                            filename=item.get("file_name") or "",
+                            size=int(item.get("file_size") or 0),
+                            download=lambda mid, key: container.feishu.download_resource(
+                                mid, key, resource_type="file"
+                            ),
+                        )
+                    else:
+                        outcome = await services.feedback.handle(inbound)
                     handled += 1
                     logger.info(
                         "feishu.poll_handled",
@@ -213,12 +243,26 @@ def build_scheduler(container: Container) -> AsyncIOScheduler:
             misfire_grace_time=30,
         )
 
+    if settings.followup_poll_minutes > 0:
+        scheduler.add_job(
+            run_followup_job,
+            IntervalTrigger(minutes=settings.followup_poll_minutes, timezone=settings.timezone),
+            args=[container],
+            id=FOLLOWUP_JOB_ID,
+            name="待确认超时与面试提醒",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=120,
+        )
+
     logger.info(
         "scheduler.configured",
         extra=log_extra(
             cron=cron,
             inbound_poll_seconds=settings.inbound_poll_seconds,
             feishu_poll_seconds=settings.feishu_poll_seconds,
+            followup_poll_minutes=settings.followup_poll_minutes,
         ),
     )
     return scheduler
