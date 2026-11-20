@@ -30,38 +30,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.deps import build_container, build_services, set_container  # noqa: E402
 from core.timeparse import format_datetime  # noqa: E402
+from service.feishu_polling import list_messages  # noqa: E402
 
 
 async def tick(since: int, dry_run: bool, limit: int) -> int:
     container = set_container(build_container())
     settings = container.settings
-    chat_id = (settings.feishu_chat_id or "").strip()
-    if not chat_id:
-        print("未配置 FEISHU_CHAT_ID，无法拉取群消息")
-        return 2
-
     try:
-        items = await container.feishu.list_chat_messages(
-            chat_id, start_time=since or None, page_size=limit
-        )
-        if not items:
-            print("群里没有新消息（或应用没有 im:message:readonly 权限）")
-            return 0
-
-        print(f"拉到 {len(items)} 条新消息：\n")
         async with container.session_factory() as session:
             services = build_services(session, container)
+            # HR 群 + 全局群 + 所有主管绑定群：拆群后只拉全局群会漏掉部门群的回话。
+            items = await list_messages(
+                session,
+                settings,
+                container.feishu,
+                start_time=since or None,
+                page_size=limit,
+            )
+            if not items:
+                print("没有新消息（或应用没有 im:message:readonly 权限）")
+                return 0
+
+            print(f"拉到 {len(items)} 条新消息：\n")
             for item in items:
                 text = (item.get("text") or "").strip()
                 file_key = item.get("file_key") or ""
                 if not text and not file_key:
                     continue
                 sender = item.get("sender_id") or ""
+                chat_id = item.get("_chat_id") or item.get("chat_id") or ""
                 # 库里存的是 UTC naive，直接 %H:%M:%S 打印出来会比群里实际时间早 8 小时，
                 # 排查时对不上「他到底几点说的」。统一换算成本地时区再打。
                 stamp = format_datetime(item["received_at"], settings.timezone, "%H:%M:%S")
                 shown = text or f"[文件] {item.get('file_name') or file_key}"
-                print(f"  [{stamp}] {sender[-8:]}：{shown}")
+                print(f"  [{stamp}] {chat_id[-6:]}/{sender[-8:]}：{shown}")
                 if dry_run:
                     continue
                 if await services.messages.seen_inbound("feishu", item["message_id"]):

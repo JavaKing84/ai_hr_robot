@@ -16,7 +16,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.logging import get_logger
-from schema.config import CompanyConfig, PositionConfig
+from schema.config import CompanyConfig, DepartmentConfig, PositionConfig
 
 logger = get_logger(__name__)
 
@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # 群机器人的 chat_id（oc_xxx）：自定义机器人 webhook 不能上传文件，
     # 简历压缩包要用应用身份发到同一个群，必须知道 chat_id。留空则只发文本+本地路径。
     feishu_chat_id: str = ""
+    #: HR 协调群（HR + 机器人）：面试通知确认、异常告警、每日摘要固定发这里。
+    #: 留空时退回 feishu_chat_id，保持单群部署兼容。
+    feishu_hr_chat_id: str = ""
     # group = 全部出站消息进群；user = 保持旧的 open_id 私信
     feishu_push_target: Literal["group", "user"] = "group"
     # 群消息 @ 谁（open_id 列表，逗号分隔）；留空则 @所有人
@@ -335,8 +338,34 @@ class Settings(BaseSettings):
         """
         raw = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
         config = CompanyConfig.model_validate(raw)
+        # 先并部门草稿，再并岗位草稿：新部门里的岗位要先有归属，后面的岗位覆盖
+        # 才能找到目标部门。
+        _merge_draft_departments(config, self.config_path.parent / "departments.d")
         _merge_draft_positions(config, self.config_path.parent / "positions.d")
         return config
+
+
+def _merge_draft_departments(config: CompanyConfig, draft_dir: Path) -> None:
+    """把 ``departments.d`` 下的部门草稿并入配置；同名的以主配置为准。
+
+    与岗位草稿不同，部门草稿**不覆盖**已存在的部门：删除/改名一个部门会影响
+    历史候选人的归属，风险远大于加一个部门。要改主配置里的部门，仍然手改
+    ``positions.yaml``；这里只负责「新增」。
+    """
+    if not draft_dir.is_dir():
+        return
+    existing = {department.name for department in config.departments}
+    for path in sorted(draft_dir.glob("*.yaml")):
+        try:
+            payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            department = DepartmentConfig.model_validate(payload)
+        except Exception:  # noqa: BLE001 - 单个文件坏掉不影响主配置加载
+            logger.warning("config.draft_department_invalid", extra={"path": str(path)})
+            continue
+        if department.name in existing:
+            continue
+        config.departments.append(department)
+        existing.add(department.name)
 
 
 def _merge_draft_positions(config: CompanyConfig, draft_dir: Path) -> None:

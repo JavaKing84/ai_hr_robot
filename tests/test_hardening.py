@@ -210,9 +210,13 @@ async def test_failed_dispatch_keeps_screened_passed(services, session, settings
     session.add(candidate)
     await session.commit()
 
-    # 三个渠道全部失败
+    # 三个渠道全部失败（文本/文件分别有「按群」「私聊」两条路径，全部注入失败）
     services.notification.feishu.push_text = _async_fail
+    services.notification.feishu.push_text_to_chat = _async_fail
     services.notification.feishu.push_file = _async_fail
+    services.notification.feishu.send_text = _async_fail
+    services.notification.feishu.send_file = _async_fail
+    services.notification.feishu.send_group_file = _async_fail
     services.notification.mailbox = _FailingMailbox(services.container.mailbox)
 
     results = await services.notification.dispatch_cycle(202611140900)

@@ -73,6 +73,25 @@ class FeishuClient:
             return await self.send_group_text(text)
         return await self.send_text(open_id, text)
 
+    async def push_text_to_chat(self, chat_id: str, text: str) -> FeishuSendResult:
+        """按指定会话发文本：部门群、HR 协调群、私聊会话都走这里。
+
+        和 ``push_text`` 的区别是**不看全局配置**：调用方已经算出了该发哪个
+        会话（主管绑定群 / HR 群），这里只负责投递。这样「技术部摘要进技术群、
+        HR 确认进 HR 群」才能同时成立。
+        """
+        chat = (chat_id or "").strip()
+        if not chat:
+            return FeishuSendResult(ok=False, mode=self.mode, error="缺少 chat_id")
+        if not self.settings.feishu_live:
+            message_id = f"mock-feishu-chat-{uuid.uuid4().hex[:16]}"
+            logger.info(
+                "feishu.mock.send_text_to_chat",
+                extra=log_extra(chat_id=chat, chars=len(text), message_id=message_id),
+            )
+            return FeishuSendResult(ok=True, mode="mock", message_id=message_id)
+        return await self._send_chat_text(chat, text)
+
     async def push_file(
         self,
         open_id: str,

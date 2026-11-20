@@ -175,6 +175,18 @@ _JOB_CANCEL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------- 新增部门
+# 「确认部门」必须带「部门」两个字：单独一个「确认」优先给面试通知，
+# 避免把 HR 的日常审批抢走。
+_DEPARTMENT_CONFIRM_RE = re.compile(
+    r"(确认部门|部门确认|创建部门|部门创建|确认新增部门|确认建部门)",
+    re.IGNORECASE,
+)
+_DEPARTMENT_CANCEL_RE = re.compile(
+    r"(取消部门|部门取消|撤销部门|部门作废|不建了|别建了)",
+    re.IGNORECASE,
+)
+
 
 
 @dataclass
@@ -240,6 +252,12 @@ class FeedbackService:
         if binding_decision is not None:
             await self.session.commit()
             return binding_decision
+
+        # 新增部门要排在认人之前：申请人往往还没绑定，认不出就永远建不了。
+        department_intake = await self._try_new_department(inbound)
+        if department_intake is not None:
+            await self.session.commit()
+            return department_intake
 
         supervisor = await self._resolve_supervisor(inbound)
         # HR 本人不一定登记在 supervisors 表里（表里通常只有部门主管）：
@@ -315,6 +333,12 @@ class FeedbackService:
         if job_decision is not None:
             await self.session.commit()
             return job_decision
+
+        # 场景 0c：HR 回复「确认部门 / 取消部门」，让新增部门草稿生效或作废。
+        department_decision = await self._handle_department_decision(inbound, supervisor, message_row)
+        if department_decision is not None:
+            await self.session.commit()
+            return department_decision
 
         # 批量淘汰的二次确认（G-07 高危动作）。确定性关键词处理，不经过模型路由：
         # 「确认淘汰」四个字如果被解释成查询或闲聊，名单就永远卡在待确认里。
@@ -1107,6 +1131,259 @@ class FeedbackService:
             action="resume_file_rejected",
             detail={"reason": reason},
             reply_text=text,
+        )
+
+    # ------------------------------------------------- 场景 B0：新增部门
+    async def _try_new_department(self, inbound: InboundMessage) -> FeedbackOutcome | None:
+        """「新增部门：市场部，主管王芳，岗位……」→ 暂存部门草稿，等 HR 确认。
+
+        排在认人之前：申请人通常还没绑定，先认人会被回一句「没认出您」，
+        新部门永远建不出来。真正防止误建的是后面的 HR 确认，不是身份识别。
+        """
+        from service.department_intake import DepartmentIntakeError, DepartmentIntakeService
+
+        text = (inbound.text or "").strip()
+        if not text or "部门" not in text:
+            return None
+        if not any(word in text for word in ("新增", "新建", "创建", "添加", "开个", "开一个", "新部门")):
+            return None
+
+        intake = DepartmentIntakeService(settings=self.settings, llm=self.llm)
+        try:
+            draft = await intake.parse(text)
+        except DepartmentIntakeError as exc:
+            reply = str(exc)
+            await self.notification.notify_supervisor(
+                inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_intake_failed"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_intake_failed", reply_text=reply
+            )
+
+        if any(d.name == draft.name for d in self.settings.load_company_config().departments):
+            reply = (
+                f"「{draft.name}」已经存在。要新增岗位请直接说：\n"
+                f"「新增岗位：<岗位名>，{draft.name}，要求……」"
+            )
+            await self.notification.notify_supervisor(
+                inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_exists"
+            )
+            return FeedbackOutcome(handled=False, action="department_exists", reply_text=reply)
+
+        # 一个飞书号只能管一个部门：申请人已经绑在别的部门时，先拦住，
+        # 否则确认阶段会撞唯一索引，整次操作回滚。
+        holder = await self.session.execute(
+            select(Supervisor).where(Supervisor.bound_open_id == inbound.sender_id).limit(1)
+        )
+        current = holder.scalars().first()
+        if current is not None and current.code != draft.name:
+            reply = (
+                f"你已经绑定{current.department or current.code}，一个飞书号只能管一个部门。\n"
+                "请先解绑原部门，或换一位新部门主管来发起。"
+            )
+            await self.notification.notify_supervisor(
+                inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_bind_conflict"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_bind_conflict", reply_text=reply
+            )
+
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        draft.applicant_open_id = inbound.sender_id or ""
+        draft.chat_id = inbound.thread_id or ""
+        draft.applicant_is_hr = bool(hr_open_id and inbound.sender_id == hr_open_id)
+        try:
+            path = intake.stage(draft)
+        except OSError as exc:
+            reply = f"{draft.name}创建失败：部门草稿保存异常（{exc}）。现有配置没有改动。"
+            await self.notification.notify_supervisor(
+                inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_intake_failed"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_intake_failed", reply_text=reply
+            )
+
+        reply = intake.describe_pending(draft)
+        await self.notification.notify_supervisor(
+            inbound.sender_id, reply, chat_id=draft.chat_id, kind="department_intake_confirm"
+        )
+        if hr_open_id:
+            await self.notification.notify_supervisor(
+                hr_open_id,
+                intake.describe_for_hr(draft),
+                kind="department_intake_confirm",
+            )
+        await self.events.record(
+            "department.intake_staged",
+            actor=Actor.HR if draft.applicant_is_hr else Actor.SUPERVISOR,
+            object_type="department",
+            object_id=None,
+            detail={
+                "name": draft.name,
+                "supervisor": draft.supervisor_name,
+                "position": draft.position.code,
+                "file": str(path),
+                "chat_id": draft.chat_id,
+            },
+            note=f"收到新增部门申请，已暂存待 HR 确认：{draft.name}",
+        )
+        return FeedbackOutcome(
+            handled=True,
+            action="department_intake_staged",
+            detail={"name": draft.name, "file": str(path)},
+            reply_text=reply,
+        )
+
+    async def _handle_department_decision(
+        self, inbound: InboundMessage, supervisor: Supervisor, message_row: Message
+    ) -> FeedbackOutcome | None:
+        """HR 回复「确认部门 / 取消部门」，让新增部门草稿生效或作废。"""
+        from service.department_intake import DepartmentIntakeService
+
+        text = (inbound.text or "").strip()
+        if not text:
+            return None
+        confirm = bool(_DEPARTMENT_CONFIRM_RE.search(text))
+        cancel = bool(_DEPARTMENT_CANCEL_RE.search(text))
+        if not confirm and not cancel:
+            return None
+
+        intake = DepartmentIntakeService(settings=self.settings, llm=self.llm)
+        if not intake.staged_codes():
+            return None  # 没有部门草稿，不抢别的「确认」
+
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not hr_open_id or inbound.sender_id != hr_open_id:
+            reply = "只有 HR 可以确认新增部门。"
+            await self.notification.notify_supervisor(
+                inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_decision_forbidden"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_decision_forbidden", reply_text=reply
+            )
+
+        code = intake.latest_staged_code()
+        draft = intake.load_staged(code) if code else None
+        if draft is None:
+            reply = "那份待确认的新增部门我找不到了（可能已经处理过）。请重新发一次部门信息。"
+            await self.notification.notify_supervisor(
+                hr_open_id, reply, kind="department_decision_missing"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_decision_missing", reply_text=reply
+            )
+
+        if cancel:
+            intake.discard(code)
+            reply = f"已取消，{draft.name}没有创建，现有部门和岗位都没动。"
+            await self.notification.notify_supervisor(
+                hr_open_id, reply, kind="department_intake_discarded"
+            )
+            await self.events.record(
+                "department.intake_discarded",
+                actor=Actor.HR,
+                object_type="message",
+                object_id=message_row.id,
+                detail={"name": draft.name},
+                note=f"HR 作废了新增部门草稿：{draft.name}",
+            )
+            return FeedbackOutcome(
+                handled=True, action="department_intake_discarded", reply_text=reply
+            )
+
+        # 确认前再查一次：从暂存到确认之间，申请人可能已经绑到别的部门。
+        holder = await self.session.execute(
+            select(Supervisor)
+            .where(Supervisor.bound_open_id == draft.applicant_open_id)
+            .limit(1)
+        )
+        current = holder.scalars().first()
+        if (
+            draft.applicant_open_id
+            and not draft.applicant_is_hr
+            and current is not None
+            and current.code != draft.name
+        ):
+            reply = (
+                f"创建失败：{draft.supervisor_name}已经绑定"
+                f"{current.department or current.code}，一个飞书号只能管一个部门。"
+            )
+            await self.notification.notify_supervisor(
+                hr_open_id, reply, kind="department_bind_conflict"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_bind_conflict", reply_text=reply
+            )
+
+        try:
+            path = intake.commit(draft)
+        except OSError as exc:
+            reply = f"{draft.name}创建失败：配置文件写入异常（{exc}）。现有配置没有改动。"
+            await self.notification.notify_supervisor(
+                hr_open_id, reply, kind="department_created_failed"
+            )
+            return FeedbackOutcome(
+                handled=False, action="department_created_failed", reply_text=reply
+            )
+        await self.positions.sync_from_config(self.settings.load_company_config())
+        row = await self.session.execute(
+            select(Supervisor).where(Supervisor.code == draft.name).limit(1)
+        )
+        supervisor_row = row.scalars().first()
+        # 申请人是主管本人时，当前群就是部门群；HR 发起时当前群是 HR 群，
+        # 不能把它当部门群记下来，仍由被点名的主管在部门群完成绑定。
+        bound = not draft.applicant_is_hr
+        if supervisor_row is not None:
+            supervisor_row.name = draft.supervisor_name
+            supervisor_row.title = draft.supervisor_title or draft.supervisor_name
+            supervisor_row.department = draft.name
+            if draft.supervisor_email:
+                supervisor_row.email = draft.supervisor_email
+            if draft.chat_id and bound:
+                supervisor_row.chat_id = draft.chat_id
+            # 申请人不是 HR 时，把他直接绑成新部门主管；HR 发起时留空，
+            # 由被点名的主管在本群说「绑定<部门>」完成。
+            if draft.applicant_open_id and bound:
+                supervisor_row.bound_open_id = draft.applicant_open_id
+            await self.session.flush()
+
+        created_text = intake.describe_created(draft, bound=bound)
+        if bound:
+            await self.notification.notify_supervisor(
+                supervisor_row.effective_open_id if supervisor_row is not None else "",
+                created_text,
+                chat_id=draft.chat_id,
+                kind="department_created",
+            )
+        await self.notification.notify_supervisor(
+            hr_open_id,
+            created_text
+            if not bound
+            else (
+                f"{draft.name}已创建。主管：{draft.supervisor_name}；"
+                f"岗位：{draft.position.title}；群：{draft.chat_id or '未记录'}。"
+            ),
+            kind="department_created",
+        )
+        await self.events.record(
+            "department.created",
+            actor=Actor.HR,
+            object_type="department",
+            object_id=None,
+            detail={
+                "name": draft.name,
+                "supervisor": draft.supervisor_name,
+                "position": draft.position.code,
+                "file": str(path),
+                "chat_id": draft.chat_id,
+            },
+            note=f"HR 确认新增部门：{draft.name}",
+        )
+        return FeedbackOutcome(
+            handled=True,
+            action="department_created",
+            detail={"name": draft.name, "file": str(path)},
+            reply_text=created_text,
         )
 
     # ------------------------------------------------- 场景 B1：主管发招聘需求

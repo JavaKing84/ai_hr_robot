@@ -169,8 +169,8 @@ class NotificationService:
         # 不能直接信 position.supervisor_open_id——那一列是同步时的快照，
         # 主管刚刚在群里绑定完，这里就该发到新号上。
         target_open_id = await self._target_open_id(position)
-        # 发文件的群号同理：主管绑定时所在的群 → 全局 FEISHU_CHAT_ID 兜底。
-        target_chat_id = await self._target_chat_id(position)
+        # 部门群：主管绑定时所在的群。没有就退回私聊 / 全局，不再无条件发全局群。
+        bound_chat = await self._bound_chat_id(position)
         package_path, package_name = self._build_package(
             cycle_id, position, candidates, received_count, review=review, rejected=rejected
         )
@@ -213,10 +213,9 @@ class NotificationService:
             rejected_count=len(rejected),
         )
 
-        if not target_open_id and not self.settings.feishu_group_push:
-            # 群推送模式下 open_id 只是「发给谁」的备注，没有也能发到群里；
-            # 私聊模式没有 open_id 就真的发不出去——这时候必须说清楚、通知 HR，
-            # 而不是让一次 HTTP 400 沉在日志里。
+        if not target_open_id and not bound_chat:
+            # 既没有绑定账号、也没有部门群：不发。群模式下宁可停在「待派发」，
+            # 也不能把简历包丢进全局群——那等于把 A 部门简历发给所有人。
             error = f"{position.department}主管还没绑定飞书账号，简历包没能发给他"
             logger.warning(
                 "dispatch.supervisor_unbound",
@@ -243,9 +242,16 @@ class NotificationService:
                 parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
             )
         else:
-            feishu_text = await self.feishu.push_text(target_open_id, summary_text)
+            if bound_chat:
+                # 摘要和压缩包走同一个部门群：技术部的包只进技术群。
+                feishu_text = await self.feishu.push_text_to_chat(bound_chat, summary_text)
+                recipient = f"feishu-chat:{bound_chat}"
+            else:
+                # 绑了人但没绑群（私聊绑定 / 历史配置）：私聊兜底，绝不发全局群。
+                feishu_text = await self.feishu.send_text(target_open_id, summary_text)
+                recipient = target_open_id
             await self._record_feishu_out(
-                recipient=self._feishu_recipient(target_open_id),
+                recipient=recipient,
                 body=summary_text,
                 message_id=feishu_text.message_id,
                 ok=feishu_text.ok,
@@ -253,11 +259,16 @@ class NotificationService:
                 position_id=position.id,
                 parsed={"kind": "resume_package_notice", "passed_count": len(candidates)},
             )
-            file_result = await self.feishu.push_file(
-                target_open_id, package_path, file_name=package_name, chat_id=target_chat_id
-            )
+            if bound_chat:
+                file_result = await self.feishu.send_group_file(
+                    package_path, file_name=package_name, chat_id=bound_chat
+                )
+            else:
+                file_result = await self.feishu.send_file(
+                    target_open_id, package_path, file_name=package_name
+                )
             await self._record_feishu_out(
-                recipient=self._feishu_recipient(target_open_id),
+                recipient=recipient,
                 body=f"[简历压缩包] {package_name}",
                 message_id=file_result.message_id,
                 ok=file_result.ok,
@@ -347,6 +358,21 @@ class NotificationService:
             if supervisor is not None and supervisor.effective_open_id:
                 return supervisor.effective_open_id
         return (position.supervisor_open_id or "").strip()
+
+    async def _bound_chat_id(self, position: Position) -> str:
+        """主管绑定时所在的部门群；没绑定群返回空字符串。
+
+        这里**不做全局兜底**：调用方需要知道「是真的没有部门群」，
+        才能决定走私聊还是停下告警，而不是把 A 部门简历发进全局群。
+        """
+        code = (position.department or "").strip()
+        if not code:
+            return ""
+        row = await self.session.execute(select(Supervisor).where(Supervisor.code == code))
+        supervisor = row.scalars().first()
+        if supervisor is None:
+            return ""
+        return (supervisor.chat_id or "").strip()
 
     async def _target_chat_id(self, position: Position) -> str:
         """这个岗位的文件该发到哪个群。
@@ -1522,10 +1548,42 @@ class NotificationService:
         candidate_id: int | None = None,
         thread_key: str = "",
         kind: str = "generic",
+        chat_id: str = "",
     ) -> NoticeResult:
-        result = await self.feishu.push_text(open_id, text)
+        """给主管或 HR 发飞书文本，按「绑定群 → HR 群 → 配置兜底」选会话。
+
+        路由顺序（G-07 多群拓扑）：
+        1. 调用方显式指定的 ``chat_id``（派发时是主管绑定群）；
+        2. HR 的 open_id → ``FEISHU_HR_CHAT_ID``（HR 协调群）；
+        3. 该 open_id 对应主管的 ``bound_chat_id``（部门群）；
+        4. 都没有 → 保留原有 ``push_text`` 行为（群模式全局群 / 私聊模式个人）。
+        """
+        target_chat = (chat_id or "").strip()
+        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        if not target_chat and open_id and open_id == hr_open_id:
+            target_chat = (self.settings.feishu_hr_chat_id or "").strip()
+        if not target_chat and open_id and open_id != hr_open_id:
+            if open_id.startswith("oc_"):
+                # 历史调用方把「群 chat_id」放在 open_id 参数里，直接按会话发。
+                target_chat = open_id
+            else:
+                target_chat = await self._bound_chat_of(open_id)
+        if not target_chat and position_id:
+            # 回执/排期摘要可能拿的是配置快照里的 open_id，不是一个已绑定的号；
+            # 用岗位反查部门主管的绑定群，避免又掉回全局群。
+            position = await self.session.get(Position, position_id)
+            if position is not None:
+                target_chat = await self._bound_chat_id(position)
+
+        if target_chat:
+            result = await self.feishu.push_text_to_chat(target_chat, text)
+            recipient = f"feishu-chat:{target_chat}"
+        else:
+            result = await self.feishu.push_text(open_id, text)
+            recipient = self._feishu_recipient(open_id)
+
         await self._record_feishu_out(
-            recipient=self._feishu_recipient(open_id),
+            recipient=recipient,
             body=text,
             message_id=result.message_id,
             ok=result.ok,
@@ -1537,6 +1595,16 @@ class NotificationService:
         )
         await self.session.commit()
         return NoticeResult(ok=result.ok, message_id=result.message_id, detail=result.error)
+
+    async def _bound_chat_of(self, open_id: str) -> str:
+        """按主管绑定的 open_id 找 TA 绑定时所在的群（部门群）。"""
+        if not open_id:
+            return ""
+        row = await self.session.execute(
+            select(Supervisor).where(Supervisor.bound_open_id == open_id).limit(1)
+        )
+        supervisor = row.scalars().first()
+        return (supervisor.chat_id or "").strip() if supervisor is not None else ""
 
     def _feishu_recipient(self, open_id: str) -> str:
         """留痕里的收件人：群模式下记 feishu-group，避免把「群」写成某个人的 open_id。"""
@@ -1670,6 +1738,7 @@ class NotificationService:
         return await self.notify_supervisor(
             hr_open_id,
             text,
+            chat_id=(self.settings.feishu_hr_chat_id or "").strip(),
             kind=kind,
             candidate_id=candidate_id,
             position_id=position_id,

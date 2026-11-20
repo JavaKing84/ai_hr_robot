@@ -34,6 +34,7 @@ from core.locks import (
     LOCK_MIGRATION,
     advisory_lock,
 )
+from service.feishu_polling import list_messages
 from core.logging import configure_logging, get_logger, log_extra
 
 logger = get_logger(__name__)
@@ -98,15 +99,12 @@ async def poll_feishu_job(container: Container) -> None:
     async with advisory_lock(container.engine, LOCK_FEISHU_POLL, name=FEISHU_JOB_ID) as acquired:
         if not acquired:
             return
-        chat_id = (container.settings.feishu_chat_id or "").strip()
-        if not chat_id:
-            return
         async with container.session_factory() as session:
             services = build_services(session, container)
-            try:
-                items = await container.feishu.list_chat_messages(chat_id, page_size=20)
-            except Exception:  # noqa: BLE001
-                logger.exception("job.feishu_poll_failed")
+            items = await list_messages(
+                session, container.settings, container.feishu, page_size=20
+            )
+            if not items:
                 return
 
             handled = 0
