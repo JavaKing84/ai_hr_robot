@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from client.dingtalk import DingTalkClient
 from client.feishu import FeishuClient
 from client.llm import LLMClient
 from client.mailbox import MailboxClient
@@ -47,7 +48,10 @@ class Container:
     settings: Settings
     engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
-    feishu: FeishuClient
+    #: IM 客户端。**属性名故意还叫 feishu**：业务层（navigation/notification/
+    #: ingestion，共 1875+ 行）全部按 ``self.feishu.push_text(...)`` 调用，
+    #: 改名就得动那些文件，而钉钉实现的是同名方法。这里只换背后的人。
+    feishu: FeishuClient | DingTalkClient
     llm: LLMClient
     mailbox: MailboxClient
     parser: ResumeParser
@@ -60,6 +64,18 @@ class Container:
     async def aclose(self) -> None:
         await self.llm.close()
         await self.engine.dispose()
+
+
+def _build_chat_client(settings: Settings) -> FeishuClient | DingTalkClient:
+    """按 ``IM_CHANNEL`` 选 IM 平台。
+
+    这是整个钉钉适配里最关键的一行：业务层从来不知道背后是谁，只认方法名。
+    要切回飞书就改一个环境变量，不用回滚代码。
+    """
+    if settings.im_is_dingtalk:
+        logger.info("container.im_channel", extra=log_extra(channel="dingtalk"))
+        return DingTalkClient(settings)
+    return FeishuClient(settings)
 
 
 def build_container(settings: Settings | None = None) -> Container:
@@ -82,7 +98,7 @@ def build_container(settings: Settings | None = None) -> Container:
         settings=settings,
         engine=engine,
         session_factory=build_session_factory(engine),
-        feishu=FeishuClient(settings),
+        feishu=_build_chat_client(settings),
         llm=llm,
         mailbox=MailboxClient(settings),
         parser=parser,

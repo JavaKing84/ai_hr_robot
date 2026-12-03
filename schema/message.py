@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ChannelName = Literal["feishu", "email"]
+ChannelName = Literal["feishu", "email", "dingtalk"]
 MessageKind = Literal["text", "card_action", "email", "file"]
 
 

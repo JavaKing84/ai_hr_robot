@@ -22,6 +22,9 @@ dependencies = [
     "pypdf>=4.0",
     "python-docx>=1.1",
     "lark-oapi>=1.7.5",
+    # 钉钉 Stream 长连接（收消息）。只在 IM_CHANNEL=dingtalk 时被 import，
+    # 但放主依赖：否则切平台前会先被 ImportError 卡住，排查成本更高。
+    "dingtalk-stream>=0.20",
     "litellm>=1.50",
 ]
 

@@ -228,7 +228,9 @@ def build_scheduler(container: Container) -> AsyncIOScheduler:
             misfire_grace_time=60,
         )
 
-    if settings.feishu_poll_seconds > 0:
+    # IM_CHANNEL=dingtalk 时不再轮询飞书：那边没有可拉的群，且钉钉走 Stream 长连接
+    # （Step 2 接上），这里注册了只会空转并刷日志。
+    if settings.feishu_poll_seconds > 0 and not settings.im_is_dingtalk:
         scheduler.add_job(
             poll_feishu_job,
             IntervalTrigger(seconds=settings.feishu_poll_seconds, timezone=settings.timezone),

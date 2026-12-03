@@ -61,6 +61,30 @@ class Settings(BaseSettings):
     templates_dir: Path = CONFIG_DIR / "templates"
     var_dir: Path = BASE_DIR / "var"
 
+    # ---------- IM 通道 ----------
+    #: 用哪个 IM 平台对接业务：feishu = 现有飞书链路；dingtalk = 钉钉。
+    #: 本期只做**单平台切换**（同一时间只有一个 IM 在线），业务层不感知差异——
+    #: 入站统一成 InboundMessage，出站只依赖固定的几个方法名。
+    im_channel: Literal["feishu", "dingtalk"] = "feishu"
+    # 钉钉（必须建「企业内部应用机器人」，群自定义机器人发不了文件也收不到消息）
+    dingtalk_mode: Literal["mock", "live"] = "mock"
+    #: 后台「凭证与基础信息」里的 Client ID（等同旧称 AppKey）
+    dingtalk_app_key: str = ""
+    #: Client Secret（等同旧称 AppSecret）。只显示一次，丢了只能重置。
+    dingtalk_app_secret: str = ""
+    #: 机器人 RobotCode。**发布机器人之后才可见**；发消息、上传媒体都要它。
+    dingtalk_robot_code: str = ""
+    #: Stream 长连接用的 Client ID，一般与 app_key 相同。留空则自动取 app_key。
+    dingtalk_client_id: str = ""
+    #: 群里是否必须 @机器人 才处理。钉钉群机器人本来就只在被 @ 时投递事件，
+    #: 默认 True 更贴近实际；私聊不受此开关影响。
+    dingtalk_require_mention: bool = True
+    #: 默认推送群的会话 ID。**通常留空**：钉钉群 ID 会跟着第一条入站消息自动
+    #: 带回（飞书那边要人抄进配置，钉钉不用）。只有多群部署、需要指定固定群时才填。
+    dingtalk_chat_id: str = ""
+    #: 群消息里 @ 谁（钉钉 userId 列表，逗号分隔）。留空 = 不额外 @ 人。
+    dingtalk_mention_user_ids: str = ""
+
     # 飞书
     feishu_mode: Literal["mock", "live"] = "mock"
     feishu_app_id: str = ""
@@ -289,6 +313,45 @@ class Settings(BaseSettings):
     @property
     def feishu_live(self) -> bool:
         return self.feishu_mode == "live"
+
+    # ---------------------------------------------------------------- IM 通道
+    @property
+    def dingtalk_live(self) -> bool:
+        return self.dingtalk_mode == "live"
+
+    @property
+    def im_is_dingtalk(self) -> bool:
+        """当前 IM 通道是不是钉钉。容器装配与定时任务注册都看这一个值。"""
+        return self.im_channel == "dingtalk"
+
+    @property
+    def dingtalk_client_id_value(self) -> str:
+        """Stream 长连接用的 Client ID：没单独配就沿用 app_key。"""
+        return (self.dingtalk_client_id or self.dingtalk_app_key or "").strip()
+
+    @property
+    def dingtalk_robot_code_value(self) -> str:
+        """机器人编码：留空就用 Client ID。
+
+        官方文档三处都写明「robotCode 即机器人应用的 AppKey」（见
+        「企业内部机器人实现在单聊会话互动」「机器人发送群聊消息」）。
+        既然如此就不该逼使用者再抄一遍——少一个必填项，少一个填错的地方。
+        """
+        return (self.dingtalk_robot_code or self.dingtalk_client_id_value or "").strip()
+
+    @property
+    def dingtalk_mention_users(self) -> list[str]:
+        return [x.strip() for x in (self.dingtalk_mention_user_ids or "").split(",") if x.strip()]
+
+    @property
+    def chat_channel(self) -> str:
+        """当前 IM 渠道名，写进 ``messages.channel`` / ``seen_inbound`` 用。
+
+        和 ``im_channel`` 的区别：这里只用于留痕与幂等键，取值与
+        ``schema.message.ChannelName`` 保持一致。
+        """
+        return "dingtalk" if self.im_is_dingtalk else "feishu"
+
 
     @property
     def is_production(self) -> bool:
