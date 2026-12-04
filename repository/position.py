@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.logging import get_logger, log_extra
@@ -196,6 +196,140 @@ class SupervisorRepository(BaseRepository[Supervisor]):
             select(Supervisor).where(Supervisor.feishu_open_id == value)
         )
         return result.scalars().first()
+
+    async def get_binding(
+        self, supervisor_id: int, channel: str
+    ) -> "SupervisorBinding | None":
+        from model.supervisor_binding import SupervisorBinding
+
+        result = await self.session.execute(
+            select(SupervisorBinding).where(
+                SupervisorBinding.supervisor_id == supervisor_id,
+                SupervisorBinding.channel == channel,
+            )
+        )
+        return result.scalars().first()
+
+    async def get_by_external_id(self, channel: str, external_user_id: str) -> Supervisor | None:
+        """按「渠道 + 外部账号」反查主管（不依赖 legacy 投影字段）。"""
+        from model.supervisor_binding import SupervisorBinding
+
+        value = (external_user_id or "").strip()
+        if not value:
+            return None
+        result = await self.session.execute(
+            select(Supervisor)
+            .join(SupervisorBinding, SupervisorBinding.supervisor_id == Supervisor.id)
+            .where(
+                SupervisorBinding.channel == channel,
+                SupervisorBinding.external_user_id == value,
+            )
+            .limit(1)
+        )
+        return result.scalars().first()
+
+    async def upsert_binding(
+        self,
+        supervisor: Supervisor,
+        *,
+        channel: str,
+        external_user_id: str,
+        chat_id: str = "",
+    ) -> None:
+        """写入渠道级绑定，并同步 legacy 投影字段。
+
+        只有当前在线渠道会收到事件，所以这里可以直接把投影改成本次绑定的值；
+        切回另一个渠道时由 :meth:`activate_channel` 重新投影。
+        """
+        from model.supervisor_binding import SupervisorBinding
+
+        value = (external_user_id or "").strip()
+        if not value:
+            return
+        binding = await self.get_binding(supervisor.id, channel)
+        if binding is None:
+            binding = SupervisorBinding(
+                supervisor_id=supervisor.id,
+                channel=channel,
+                external_user_id=value,
+                chat_id=(chat_id or "").strip(),
+            )
+            self.session.add(binding)
+        else:
+            binding.external_user_id = value
+            if chat_id:
+                binding.chat_id = chat_id.strip()
+
+        supervisor.bound_open_id = value
+        if chat_id:
+            supervisor.chat_id = chat_id.strip()
+        await self.session.flush()
+
+    async def delete_binding(self, supervisor: Supervisor, *, channel: str) -> None:
+        from model.supervisor_binding import SupervisorBinding
+
+        binding = await self.get_binding(supervisor.id, channel)
+        if binding is not None:
+            await self.session.delete(binding)
+        supervisor.bound_open_id = None
+        supervisor.chat_id = ""
+        await self.session.flush()
+
+    async def activate_channel(self, channel: str) -> int:
+        """把指定渠道的绑定投影到 legacy 字段，供既有查询继续工作。
+
+        返回恢复的绑定条数。切渠道重启时调用一次即可。
+
+        表里一条绑定都没有时直接返回，不清理 legacy 字段：这通常意味着当前库
+        还是旧数据或测试夹具直接写了 ``bound_open_id``，贸然清空会把已有绑定弄丢。
+        """
+        from model.supervisor_binding import SupervisorBinding
+
+        total = int(
+            (await self.session.execute(select(func.count(SupervisorBinding.id))))
+            .scalar_one()
+            or 0
+        )
+        if total == 0:
+            return 0
+        supervisors = (await self.session.execute(select(Supervisor))).scalars().all()
+        for supervisor in supervisors:
+            supervisor.bound_open_id = None
+            supervisor.chat_id = ""
+        rows = (
+            await self.session.execute(
+                select(SupervisorBinding).where(SupervisorBinding.channel == channel)
+            )
+        ).scalars().all()
+        restored = 0
+        for binding in rows:
+            supervisor = await self.session.get(Supervisor, binding.supervisor_id)
+            if supervisor is None:
+                continue
+            supervisor.bound_open_id = binding.external_user_id
+            supervisor.chat_id = binding.chat_id or ""
+            restored += 1
+        await self.session.flush()
+        return restored
+
+    async def get_active_channel(self) -> str:
+        """读当前生效渠道；表为空返回空串。"""
+        from model.runtime_state import RuntimeState
+
+        state = await self.session.get(RuntimeState, 1)
+        return (state.active_im_channel or "").strip() if state is not None else ""
+
+    async def set_active_channel(self, channel: str) -> None:
+        """写入当前生效渠道（单行表）。"""
+        from model.runtime_state import RuntimeState
+
+        state = await self.session.get(RuntimeState, 1)
+        if state is None:
+            state = RuntimeState(id=1, active_im_channel=channel)
+            self.session.add(state)
+        else:
+            state.active_im_channel = channel
+        await self.session.flush()
 
     async def get_by_code(self, code: str) -> Supervisor | None:
         value = (code or "").strip()

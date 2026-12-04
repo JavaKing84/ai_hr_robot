@@ -187,7 +187,7 @@ class Orchestrator:
 
     @property
     def _hr_open_id(self) -> str:
-        return (self.settings.hr_feishu_open_id or "").strip()
+        return self.settings.hr_im_user_id
 
     async def _notify_hr_summary(
         self, *, ingested: int, passed: int, rejected: int, review: int = 0

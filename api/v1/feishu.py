@@ -10,12 +10,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
 from core.deps import Services, get_services
+from core.locks import advisory_lock
 from core.logging import get_logger, log_extra
 from schema.candidate import FeishuWebhookResponse
 
@@ -26,6 +28,18 @@ router = APIRouter(prefix="/feishu", tags=["feishu"])
 
 @router.post("/webhook", response_model=FeishuWebhookResponse, summary="飞书事件回调")
 async def feishu_webhook(request: Request, services: Services = Depends(get_services)) -> Any:
+    if not services.container.settings.im_is_feishu:
+        # 切到钉钉后，飞书后台的回调可能还在投递；不能让它继续写同一套业务表。
+        logger.warning(
+            "feishu.webhook.disabled",
+            extra=log_extra(im_channel=services.container.settings.im_channel),
+        )
+        return FeishuWebhookResponse(
+            ok=False,
+            event_type="ignored",
+            handled=False,
+            detail={"reason": "当前 IM_CHANNEL 不是 feishu，飞书 webhook 已停用"},
+        )
     client = services.container.feishu
     raw = await request.body()
     payload = client.decode_webhook(raw, dict(request.headers))
@@ -53,6 +67,39 @@ async def feishu_webhook(request: Request, services: Services = Depends(get_serv
             ok=True, event_type=event_type, handled=False, detail={"reason": "重复回调"}
         )
 
+    # 多副本下「先查后处理」仍有竞态：两个副本可能同时看到一个未处理的消息。
+    # 用消息级 advisory lock 串行化，后到的副本处理时会被 seen_inbound 挡住。
+    if not inbound.message_id:
+        return await _dispatch_inbound(services, client, event_type, inbound, payload)
+    lock_key = _inbound_lock_key(inbound.channel, inbound.message_id)
+    async with advisory_lock(services.container.engine, lock_key, name="feishu-inbound") as acquired:
+        if not acquired:
+            logger.info(
+                "feishu.inbound_busy",
+                extra=log_extra(message_id=inbound.message_id),
+            )
+            return FeishuWebhookResponse(
+                ok=True,
+                event_type=event_type,
+                handled=False,
+                detail={"reason": "同一条消息正在被其他实例处理"},
+            )
+        return await _dispatch_inbound(services, client, event_type, inbound, payload)
+
+
+async def _dispatch_inbound(
+    services: Services,
+    client: Any,
+    event_type: str,
+    inbound: Any,
+    payload: dict[str, Any],
+) -> FeishuWebhookResponse:
+    # 拿到消息级锁后再查一次：等待期间另一个副本可能已经处理完。
+    if inbound.message_id and await services.messages.seen_inbound("feishu", inbound.message_id):
+        logger.info("feishu.duplicate_skipped", extra=log_extra(message_id=inbound.message_id))
+        return FeishuWebhookResponse(
+            ok=True, event_type=event_type, handled=False, detail={"reason": "重复回调"}
+        )
     # 图片消息（主管发招聘需求截图）：取 image_key → 下载 → 交给招聘需求通道。
     image_key = _image_key(payload)
     if image_key and not inbound.text:
@@ -93,6 +140,12 @@ async def feishu_webhook(request: Request, services: Services = Depends(get_serv
         handled=outcome.handled,
         detail={"action": outcome.action, **outcome.detail, "reply": outcome.reply_text[:200]},
     )
+
+
+def _inbound_lock_key(channel: str, message_id: str) -> int:
+    digest = hashlib.blake2b(f"{channel}:{message_id}".encode(), digest_size=8).digest()
+    # pg_advisory_lock 的 key 是 signed bigint，最高位必须为 0。
+    return int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
 
 
 def _image_key(payload: dict[str, Any]) -> str:

@@ -464,7 +464,7 @@ class AgentService:
         if not sender_id:
             stmt = (
                 select(Message)
-                .where(Message.channel == Channel.FEISHU)
+                .where(Message.channel == self.settings.chat_channel)
                 .order_by(Message.id.desc())
                 .limit(limit)
             )
@@ -474,7 +474,7 @@ class AgentService:
         own_stmt = (
             select(Message)
             .where(
-                Message.channel == Channel.FEISHU,
+                Message.channel == self.settings.chat_channel,
                 Message.direction == "inbound",
                 Message.sender == sender_id,
             )
@@ -489,7 +489,7 @@ class AgentService:
         robot_stmt = (
             select(Message)
             .where(
-                Message.channel == Channel.FEISHU,
+                Message.channel == self.settings.chat_channel,
                 Message.direction == "outbound",
                 Message.id >= floor_id,
             )

@@ -32,6 +32,7 @@ from model.event import Actor
 from model.message import Channel, Direction, Message
 from model.position import Position
 from model.supervisor import Supervisor
+from model.supervisor_binding import SupervisorBinding
 from repository.candidate import CandidateRepository
 from repository.email_thread import EmailThreadRepository
 from repository.event import EventRepository
@@ -206,7 +207,7 @@ class NotificationService:
             # 文案必须跟「实际投递情况」一致：`MAIL_MODE=mock` 时一封邮件都没发出去，
             # 却写「已发您邮箱」，主管去邮箱找不到，只会以为系统坏了。
             mail_live=self.settings.mail_live,
-            feishu_live=self.settings.feishu_live,
+            feishu_live=self.settings.feishu_live or self.settings.dingtalk_live,
             review=review_roster,
             # 群消息只说人数，名字放在压缩包的筛选说明里：把淘汰名单刷在群里，
             # 主管和 HR 都在的群会变成公开讨论「为什么不要这个人」的地方。
@@ -397,7 +398,7 @@ class NotificationService:
         不说的话，症状是「HR 看到机器人说今天收到 6 份，主管却什么都没收到」——
         两边都以为对方的问题。
         """
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self.settings.hr_im_user_id
         if not hr_open_id:
             return
         text = (
@@ -1195,7 +1196,7 @@ class NotificationService:
         因此按「收件人 + 正文精确匹配」查重（应用层查表，§4-A.1a 边界内）：
         同内容已成功发出的不再重发；简历包文件消息无法用文本通道补发，留给人工。
         """
-        failed = await self.messages.list_failed_outbound(channel=Channel.FEISHU)
+        failed = await self.messages.list_failed_outbound(channel=self.settings.chat_channel)
         resent = 0
         for record in failed:
             if not record.recipient or not record.body:
@@ -1207,7 +1208,7 @@ class NotificationService:
                 )
                 continue
             delivered = await self.messages.find_delivered_by_content(
-                channel=Channel.FEISHU, recipient=record.recipient, body=record.body
+                channel=self.settings.chat_channel, recipient=record.recipient, body=record.body
             )
             if delivered is not None:
                 continue
@@ -1559,8 +1560,35 @@ class NotificationService:
         4. 都没有 → 保留原有 ``push_text`` 行为（群模式全局群 / 私聊模式个人）。
         """
         target_chat = (chat_id or "").strip()
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
-        if not target_chat and open_id and open_id == hr_open_id:
+        hr_open_id = self.settings.hr_im_user_id
+        # 切到钉钉后，存量主管可能还只有飞书 open_id 投影。直接拿它调钉钉接口
+        # 会得到「用户不存在」，看上去像系统坏了。这里提前拦住并告警 HR。
+        if (
+            self.settings.im_is_dingtalk
+            and open_id
+            and open_id != hr_open_id
+            and not target_chat
+            and not open_id.startswith("cid")
+        ):
+            bound = await self.session.execute(
+                select(SupervisorBinding.id)
+                .where(
+                    SupervisorBinding.channel == "dingtalk",
+                    SupervisorBinding.external_user_id == open_id,
+                )
+                .limit(1)
+            )
+            if bound.first() is None:
+                logger.warning(
+                    "dingtalk.supervisor_not_bound",
+                    extra=log_extra(open_id=open_id, position_id=position_id),
+                )
+                await self.alert_hr(
+                    f"主管 {open_id} 还没有在钉钉完成绑定，这条消息未发送：{text[:80]}"
+                )
+                return NoticeResult(ok=False, detail="dingtalk_supervisor_not_bound")
+        if not target_chat and open_id and open_id == hr_open_id and not self.settings.im_is_dingtalk:
+            # FEISHU_HR_CHAT_ID 是飞书群 ID，钉钉模式下不能拿来用；钉钉走绑定群或全局群。
             target_chat = (self.settings.feishu_hr_chat_id or "").strip()
         if not target_chat and open_id and open_id != hr_open_id:
             if open_id.startswith("oc_"):
@@ -1728,7 +1756,7 @@ class NotificationService:
         没配 HR 飞书号时只写日志：宁可少一条告警，也不能因为告警发不出去
         把主流程带崩。
         """
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self.settings.hr_im_user_id
         if not hr_open_id:
             logger.warning(
                 "alert.hr_unconfigured",
@@ -1770,7 +1798,7 @@ class NotificationService:
     ) -> None:
         await self.messages.add(
             Message(
-                channel=Channel.FEISHU,
+                channel=self.settings.chat_channel,
                 direction=Direction.OUTBOUND,
                 sender="ai-hr-robot",
                 recipient=recipient,
@@ -1780,7 +1808,13 @@ class NotificationService:
                 candidate_id=candidate_id,
                 position_id=position_id,
                 parsed=parsed or {},
-                status=("sent" if ok and self.settings.feishu_live else "mocked") if ok else "failed",
+                status=(
+                    "sent"
+                    if ok and (self.settings.feishu_live or self.settings.dingtalk_live)
+                    else "mocked"
+                )
+                if ok
+                else "failed",
                 error=error,
                 sent_at=now_utc_naive(),
             )

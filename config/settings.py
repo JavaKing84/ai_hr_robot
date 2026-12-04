@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -23,10 +24,27 @@ logger = get_logger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = BASE_DIR / "config"
 
+#: 用哪一份环境配置文件。默认 ``.env``，保持原行为不变。
+#: 想按平台拆开时，在**启动进程前**设置，例如：
+#:   PowerShell: $env:AIHR_ENV_FILE=".env.dingtalk"; python -m ...
+#:   Compose:    $env:AIHR_ENV_FILE=".env.dingtalk"; docker compose up -d
+#: 加载顺序：``.env.common`` 先，平台文件后；后者覆盖前者。
+#: 注意：环境变量优先于文件；已经 export 的同名变量会覆盖这里读到的值。
+_ENV_PLATFORM = Path(
+    os.environ.get("AIHR_ENV_FILE", ".env")
+).expanduser()
+if not _ENV_PLATFORM.is_absolute():
+    _ENV_PLATFORM = BASE_DIR / _ENV_PLATFORM
+_ENV_FILES = tuple(
+    str(path)
+    for path in (BASE_DIR / ".env.common", _ENV_PLATFORM)
+    if path.exists()
+) or (str(BASE_DIR / ".env"),)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=str(BASE_DIR / ".env"),
+        env_file=_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -66,6 +84,10 @@ class Settings(BaseSettings):
     #: 本期只做**单平台切换**（同一时间只有一个 IM 在线），业务层不感知差异——
     #: 入站统一成 InboundMessage，出站只依赖固定的几个方法名。
     im_channel: Literal["feishu", "dingtalk"] = "feishu"
+    #: 允许启动时把数据库里的渠道状态切到当前 ``IM_CHANNEL``。
+    #: 默认 false：多副本部署时，配错 env 的副本会直接拒绝启动，而不是悄悄改全库绑定。
+    #: 正式切换平台时临时设为 true，启动一次完成投影后移除。
+    allow_im_channel_switch: bool = False
     # 钉钉（必须建「企业内部应用机器人」，群自定义机器人发不了文件也收不到消息）
     dingtalk_mode: Literal["mock", "live"] = "mock"
     #: 后台「凭证与基础信息」里的 Client ID（等同旧称 AppKey）
@@ -76,13 +98,14 @@ class Settings(BaseSettings):
     dingtalk_robot_code: str = ""
     #: Stream 长连接用的 Client ID，一般与 app_key 相同。留空则自动取 app_key。
     dingtalk_client_id: str = ""
-    #: 群里是否必须 @机器人 才处理。钉钉群机器人本来就只在被 @ 时投递事件，
-    #: 默认 True 更贴近实际；私聊不受此开关影响。
-    dingtalk_require_mention: bool = True
     #: 默认推送群的会话 ID。**通常留空**：钉钉群 ID 会跟着第一条入站消息自动
     #: 带回（飞书那边要人抄进配置，钉钉不用）。只有多群部署、需要指定固定群时才填。
     dingtalk_chat_id: str = ""
+    #: 默认推送目标：group = 全部出站消息进群；user = 走单聊。
+    #: 与飞书 ``FEISHU_PUSH_TARGET`` 同义，保持两平台行为一致。
+    dingtalk_push_target: Literal["group", "user"] = "group"
     #: 群消息里 @ 谁（钉钉 userId 列表，逗号分隔）。留空 = 不额外 @ 人。
+    #: 注：钉钉群机器人本来就只在被 @ 时收到消息，没有「是否必须 @」这个开关。
     dingtalk_mention_user_ids: str = ""
 
     # 飞书
@@ -118,6 +141,8 @@ class Settings(BaseSettings):
 
     # 确认请求发给谁；留空则发给该岗位主管，填了统一发给这个 HR。
     hr_feishu_open_id: str = ""
+    #: 钉钉侧 HR 的 userId。``IM_CHANNEL=dingtalk`` 时用它做 HR 身份判定与确认路由。
+    hr_dingtalk_user_id: str = ""
 
     # 软删除候选人的保留期（天）：超过后 purge 会抹掉 PII 字段并删除简历原件，
     # 只留一行「存在过」的骨架供事件流水与漏斗统计引用。
@@ -344,6 +369,11 @@ class Settings(BaseSettings):
         return [x.strip() for x in (self.dingtalk_mention_user_ids or "").split(",") if x.strip()]
 
     @property
+    def dingtalk_group_push(self) -> bool:
+        """是否把出站消息发到群（而不是单聊）。与飞书 push_target 对齐。"""
+        return self.dingtalk_push_target == "group"
+
+    @property
     def chat_channel(self) -> str:
         """当前 IM 渠道名，写进 ``messages.channel`` / ``seen_inbound`` 用。
 
@@ -351,6 +381,12 @@ class Settings(BaseSettings):
         ``schema.message.ChannelName`` 保持一致。
         """
         return "dingtalk" if self.im_is_dingtalk else "feishu"
+
+    @property
+    def hr_im_user_id(self) -> str:
+        """当前 IM 渠道下 HR 的外部账号。"""
+        value = self.hr_dingtalk_user_id if self.im_is_dingtalk else self.hr_feishu_open_id
+        return (value or "").strip()
 
 
     @property

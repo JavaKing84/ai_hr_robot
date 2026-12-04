@@ -24,11 +24,12 @@ from schema.common import HealthResponse
 logger = get_logger(__name__)
 
 DESCRIPTION = """
-ai-hr｜飞书 HR 招聘机器人（无界面）
+ai-hr｜飞书 / 钉钉 HR 招聘机器人（无界面）
 
-每日定时闭环：收简历 → AI 解析筛选 → 飞书打包发主管 → 主管在飞书或原邮件上回复名单与时间
+每日定时闭环：收简历 → AI 解析筛选 → IM 打包发主管 → 主管在 IM 或原邮件上回复名单与时间
 → 自动给候选人发面试通知邮件 → 监控 HR 邮箱处理改期/放弃回复。
 
+IM 平台由 ``IM_CHANNEL=feishu|dingtalk`` 选择，同一时间只有一个在线。
 本服务只提供内部运维接口（手动触发、查询留痕），**不面向终端用户提供页面**。
 """
 
@@ -95,6 +96,8 @@ def create_app(settings: Settings | None = None, container: Container | None = N
                 "database_latency_ms": db_latency,
                 "database_error": db_error,
                 "feishu_mode": current.settings.feishu_mode,
+                "im_channel": current.settings.im_channel,
+                "dingtalk_mode": current.settings.dingtalk_mode,
                 "mail_mode": current.settings.mail_mode,
                 "llm_enabled": current.settings.llm_enabled,
                 # 对外动作的生效边界（语义分是否参与、面试通知是否需要确认）。

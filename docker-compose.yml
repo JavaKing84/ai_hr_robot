@@ -25,42 +25,21 @@ services:
 
   app:
     build: .
+    # 全量透传：公共配置 + 当前平台差异文件。新增 Settings 字段不需要再改 compose。
+    # 启动示例：
+    #   PowerShell: $env:AIHR_ENV_FILE=".env.dingtalk"; docker compose up -d
+    #   Linux/Mac:  AIHR_ENV_FILE=.env.dingtalk docker compose up -d
+    env_file:
+      - path: .env.common
+        required: false
+      - path: ${AIHR_ENV_FILE:-.env}
+        required: false
     environment:
       ENVIRONMENT: prod
-      # 口令与 postgres 服务保持同源，改一处即可
+      # 容器内数据库主机名必须是 postgres，覆盖 env 文件里的 localhost
       DATABASE_URL: postgresql+asyncpg://hr:${POSTGRES_PASSWORD:-please-change-me}@postgres:5432/hr_ai_robot
-      TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
-      # 内部接口令牌：prod 下未配会拒绝启动（见 factory/lifespan.py）
-      API_TOKEN: ${API_TOKEN:-}
-      # 启动时自动 alembic upgrade head
-      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
-      # 飞书
-      FEISHU_MODE: ${FEISHU_MODE:-mock}
-      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
-      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
-      FEISHU_VERIFICATION_TOKEN: ${FEISHU_VERIFICATION_TOKEN:-}
-      FEISHU_ENCRYPT_KEY: ${FEISHU_ENCRYPT_KEY:-}
-      # LLM
-      LLM_MODE: ${LLM_MODE:-auto}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
-      # 邮件
-      MAIL_MODE: ${MAIL_MODE:-mock}
-      HR_MAILBOX: ${HR_MAILBOX:-hr@example.com}
-      HR_SENDER_NAME: ${HR_SENDER_NAME:-星野科技 HR}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-465}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      IMAP_HOST: ${IMAP_HOST:-}
-      IMAP_PORT: ${IMAP_PORT:-993}
-      IMAP_USER: ${IMAP_USER:-}
-      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
-      # 调度
+      # 调度由应用内定时器负责，容器里固定开启
       SCHEDULER_ENABLED: "true"
-      SCHEDULE_CRON: ${SCHEDULE_CRON:-0 9 * * *}
-      INBOUND_POLL_SECONDS: ${INBOUND_POLL_SECONDS:-300}
     ports:
       # 只绑回环：API 只该从本机 / 反向代理后面的内网访问。
       # 要直接对外，改回 "8000:8000" 并自行上 HTTPS 与限流。

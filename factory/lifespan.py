@@ -34,6 +34,8 @@ from core.locks import (
     LOCK_MIGRATION,
     advisory_lock,
 )
+from service.channel_state import ensure_active_channel
+from service.dingtalk_stream import DingTalkStreamService
 from service.feishu_polling import list_messages
 from core.logging import configure_logging, get_logger, log_extra
 
@@ -277,6 +279,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     schema_revision = await ensure_schema(container)
     app.state.schema_revision = schema_revision
 
+    # 渠道切换与绑定投影全局只做一次：状态一致时不再重写全部主管。
+    await ensure_active_channel(
+        container,
+        settings.chat_channel,
+        allow_switch=settings.allow_im_channel_switch or not settings.is_production,
+    )
+
     if not (settings.api_token or "").strip():
         if settings.is_production:
             # 生产/演示对外环境：无鉴权直接拒绝启动。接口能触发真实发信、
@@ -295,6 +304,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 把「会对外产生后果的开关」在启动时打一次：配置漂移不会报错，只会悄悄改行为。
     guard = settings.outbound_guard
     logger.info("security.outbound_guard", extra=log_extra(**guard))
+    logger.info(
+        "im.channel_selected",
+        extra=log_extra(
+            im_channel=settings.im_channel,
+            dingtalk_mode=settings.dingtalk_mode,
+            feishu_mode=settings.feishu_mode,
+        ),
+    )
+    if settings.im_is_dingtalk and settings.dingtalk_live:
+        missing = [
+            key
+            for key, value in (
+                ("DINGTALK_APP_KEY", settings.dingtalk_app_key),
+                ("DINGTALK_APP_SECRET", settings.dingtalk_app_secret),
+            )
+            if not (value or "").strip()
+        ]
+        if missing:
+            raise ConfigurationError(
+                "IM_CHANNEL=dingtalk 且 DINGTALK_MODE=live，但缺少 "
+                + " / ".join(missing)
+            )
     if guard["unguarded_outbound"]:
         logger.warning(
             "security.outbound_unguarded",
@@ -317,9 +348,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.info("app.started", extra=log_extra(scheduler="disabled"))
 
+    im_stream = DingTalkStreamService(container)
+    await im_stream.start()
+
     try:
         yield
     finally:
+        await im_stream.stop()
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         await container.aclose()

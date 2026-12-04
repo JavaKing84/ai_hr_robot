@@ -112,6 +112,10 @@ class DingTalkClient:
             self._http = None
 
     # ------------------------------------------------------------ access_token
+    def _invalidate_token(self) -> None:
+        self._token = ""
+        self._token_expire_at = 0.0
+
     async def _access_token(self) -> str:
         """企业内应用 accessToken，有效期约 7200 秒，本地缓存到过期前 5 分钟。"""
         if self._token and time.time() < self._token_expire_at - 300:
@@ -144,7 +148,19 @@ class DingTalkClient:
 
     # ------------------------------------------------------------ 出站：统一入口
     async def push_text(self, open_id: str, text: str) -> FeishuSendResult:
-        """按「人」发：钉钉里就是单聊机器人。"""
+        """按 ``DINGTALK_PUSH_TARGET`` 决定发群还是发个人单聊。
+
+        与飞书保持同一语义：默认 group。钉钉的群 ID 需要入站消息带回或显式配置，
+        拿不到时退回单聊并把原因写进日志，避免整条业务链因为一个群 ID 卡死。
+        """
+        if self.settings.dingtalk_group_push:
+            chat = (self.settings.dingtalk_chat_id or self._learned_chat_id or "").strip()
+            if chat:
+                return await self._send_group_text(chat, text)
+            logger.warning(
+                "dingtalk.push_text.no_chat_fallback_user",
+                extra=log_extra(user=open_id),
+            )
         return await self.send_text(open_id, text)
 
     async def push_text_to_chat(self, chat_id: str, text: str) -> FeishuSendResult:
@@ -178,11 +194,7 @@ class DingTalkClient:
                     "先让人在群里 @机器人 说一句话，或配置 DINGTALK_CHAT_ID"
                 ),
             )
-        if at_all:
-            # 新版 robot/groupMessages/send 的 text 消息没有 isAtAll 字段，
-            # @所有人 要靠 markdown + at 语法。这里不假装支持，只留日志。
-            logger.warning("dingtalk.at_all_not_supported", extra=log_extra(chat_id=chat))
-        return await self._send_group_text(chat, text)
+        return await self._send_group_text(chat, text, at_all=at_all)
 
     async def send_group_file(
         self,
@@ -241,7 +253,9 @@ class DingTalkClient:
         return await self._send_file_to(user=user, file_path=file_path, file_name=file_name)
 
     # ------------------------------------------------------------ 出站：底层
-    async def _send_group_text(self, chat: str, text: str) -> FeishuSendResult:
+    async def _send_group_text(
+        self, chat: str, text: str, *, at_all: bool = False
+    ) -> FeishuSendResult:
         if not self.live:
             message_id = f"mock-dingtalk-chat-{uuid.uuid4().hex[:16]}"
             logger.info(
@@ -251,13 +265,19 @@ class DingTalkClient:
             return FeishuSendResult(ok=True, mode="mock", message_id=message_id)
 
         self._require_credentials()
+        params: dict[str, Any] = {"content": text}
+        mentions = self.settings.dingtalk_mention_users
+        if mentions:
+            params["atUserIds"] = mentions
+        if at_all:
+            params["atAll"] = True
         return await self._post_robot(
             path="/v1.0/robot/groupMessages/send",
             payload={
                 "robotCode": self.settings.dingtalk_robot_code_value,
                 "openConversationId": chat,
                 "msgKey": "sampleText",
-                "msgParam": json.dumps({"content": text}, ensure_ascii=False),
+                "msgParam": json.dumps(params, ensure_ascii=False),
             },
             kind="group_text",
         )
@@ -351,43 +371,57 @@ class DingTalkClient:
 
         为什么吞异常：``notification.py`` 里已经按 ``result.ok`` 分流（失败只记
         ``*_failed`` 事件、不推进状态）。这里抛出去会让一次发送失败打断整轮流程。
+
+        accessToken 可能被后台重置或提前失效；遇到 401 时清缓存重取一次再试，
+        避免一次「令牌过期」被记成业务发送失败、等到下一轮才发现。
         """
-        try:
-            token = await self._access_token()
-            response = await self._client().post(
-                f"{API_BASE}{path}",
-                json=payload,
-                headers={"x-acs-dingtalk-access-token": token},
-            )
-        except (httpx.HTTPError, ConfigurationError) as exc:
-            logger.warning(
-                "dingtalk.send_failed", extra=log_extra(kind=kind, error=f"{type(exc).__name__}: {exc}")
-            )
-            return FeishuSendResult(ok=False, mode=self.mode, error=f"{type(exc).__name__}: {exc}")
+        last_error = ""
+        for attempt in range(2):
+            try:
+                token = await self._access_token()
+                response = await self._client().post(
+                    f"{API_BASE}{path}",
+                    json=payload,
+                    headers={"x-acs-dingtalk-access-token": token},
+                )
+            except (httpx.HTTPError, ConfigurationError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "dingtalk.send_failed",
+                    extra=log_extra(kind=kind, error=last_error),
+                )
+                return FeishuSendResult(ok=False, mode=self.mode, error=last_error)
 
-        if response.status_code >= 400:
-            body = response.text[:300]
-            logger.warning(
-                "dingtalk.send_rejected",
-                extra=log_extra(kind=kind, status=response.status_code, body=body),
-            )
-            return FeishuSendResult(
-                ok=False, mode=self.mode, error=f"HTTP {response.status_code}: {body}"
-            )
+            if response.status_code == 401 and attempt == 0:
+                self._invalidate_token()
+                logger.info("dingtalk.token_retry", extra=log_extra(kind=kind))
+                continue
 
-        try:
-            data = response.json()
-        except ValueError:
-            data = {}
-        message_id = str(
-            data.get("processQueryKey") or data.get("messageId") or data.get("flowId") or ""
-        )
-        if not message_id:
-            message_id = f"dingtalk-{uuid.uuid4().hex[:16]}"
-        logger.info(
-            "dingtalk.sent", extra=log_extra(kind=kind, message_id=message_id)
-        )
-        return FeishuSendResult(ok=True, mode="live", message_id=message_id)
+            if response.status_code >= 400:
+                body = response.text[:300]
+                logger.warning(
+                    "dingtalk.send_rejected",
+                    extra=log_extra(kind=kind, status=response.status_code, body=body),
+                )
+                return FeishuSendResult(
+                    ok=False, mode=self.mode, error=f"HTTP {response.status_code}: {body}"
+                )
+
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            message_id = str(
+                data.get("processQueryKey") or data.get("messageId") or data.get("flowId") or ""
+            )
+            if not message_id:
+                message_id = f"dingtalk-{uuid.uuid4().hex[:16]}"
+            logger.info(
+                "dingtalk.sent", extra=log_extra(kind=kind, message_id=message_id)
+            )
+            return FeishuSendResult(ok=True, mode="live", message_id=message_id)
+
+        return FeishuSendResult(ok=False, mode=self.mode, error=last_error or "钉钉发送失败")
 
     # ------------------------------------------------------------ 入站：下载
     async def download_resource(

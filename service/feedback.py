@@ -263,7 +263,7 @@ class FeedbackService:
         # HR 本人不一定登记在 supervisors 表里（表里通常只有部门主管）：
         # 只要 FEISHU_OPEN_ID 对得上 HR 配置，就借用任一有职位的主管身份，
         # 这样 HR 在群里问「现在有哪些候选人」也能被正常回答。
-        if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
+        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 第一步：是不是在认领身份（「绑定技术部」）。
@@ -549,8 +549,12 @@ class FeedbackService:
         )
 
     def _approval_open_id(self, supervisor: Supervisor) -> str:
-        """确认请示发给谁：配了 HR 本人 open_id 就发他，否则发触发安排的岗位主管。"""
-        return (self.settings.hr_feishu_open_id or "").strip() or supervisor.effective_open_id
+        """确认请示发给谁：配了 HR 本人账号就发他，否则发触发安排的岗位主管。"""
+        return self.settings.hr_im_user_id or supervisor.effective_open_id
+
+    def _hr_user_id(self, inbound: InboundMessage) -> str:
+        """按当前入站渠道取 HR 的外部账号：飞书 open_id / 钉钉 userId。"""
+        return self.settings.hr_im_user_id
 
     async def _reply_to_source(
         self, inbound: InboundMessage, supervisor: Supervisor, text: str, *, kind: str
@@ -902,7 +906,7 @@ class FeedbackService:
     async def handle_image(self, inbound: InboundMessage, image: bytes) -> FeedbackOutcome:
         """飞书发来一张图（JD 截图）的入口：认人 → 落消息 → 走招聘需求解析。"""
         supervisor = await self._resolve_supervisor(inbound)
-        if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
+        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 发图的人同样需要一句解释（他可能是在发 JD），走同一个冷却逻辑
@@ -985,7 +989,7 @@ class FeedbackService:
         同条消息里点到刚入库的人时，只回「已入库，下一轮派发后可约」。
         """
         supervisor = await self._resolve_supervisor(inbound)
-        if supervisor is None and (self.settings.hr_feishu_open_id or "").strip() == inbound.sender_id:
+        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 发文件的人同样需要一句解释（他可能以为机器人会自动收简历）
@@ -1188,7 +1192,7 @@ class FeedbackService:
                 handled=False, action="department_bind_conflict", reply_text=reply
             )
 
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self._hr_user_id(inbound)
         draft.applicant_open_id = inbound.sender_id or ""
         draft.chat_id = inbound.thread_id or ""
         draft.applicant_is_hr = bool(hr_open_id and inbound.sender_id == hr_open_id)
@@ -1252,7 +1256,7 @@ class FeedbackService:
         if not intake.staged_codes():
             return None  # 没有部门草稿，不抢别的「确认」
 
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self._hr_user_id(inbound)
         if not hr_open_id or inbound.sender_id != hr_open_id:
             reply = "只有 HR 可以确认新增部门。"
             await self.notification.notify_supervisor(
@@ -2203,7 +2207,7 @@ class FeedbackService:
         自说自话完成。没配 HR 飞书号时，``_try_bind_supervisor`` 会退回「绑定即生效」，
         本方法也就没有待处理申请。
         """
-        if inbound.channel != Channel.FEISHU:
+        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
             return None
         text = (inbound.text or "").strip()
         if not text:
@@ -2217,7 +2221,7 @@ class FeedbackService:
         if not pending:
             return None
 
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self._hr_user_id(inbound)
         if not hr_open_id or inbound.sender_id != hr_open_id:
             notice = "绑定申请只能由 HR 本人确认或拒绝。"
             await self.notification.notify_supervisor(
@@ -2256,6 +2260,7 @@ class FeedbackService:
         department = str(detail.get("department") or code)
         requested_open_id = str(detail.get("open_id") or "")
         chat_id = str(detail.get("chat_id") or "")
+        channel = str(detail.get("channel") or Channel.FEISHU)
 
         if reject and not approve:
             await self.events.record(
@@ -2295,6 +2300,7 @@ class FeedbackService:
             requested_open_id,
             chat_id,
             source="hr_approval",
+            channel=channel,
             request_event_id=request_event.id,
         )
         await self.notification.notify_supervisor(
@@ -2325,25 +2331,31 @@ class FeedbackService:
         chat_id: str,
         *,
         source: str,
+        channel: str = Channel.FEISHU,
         request_event_id: int | None = None,
     ) -> tuple[list[Position], str]:
-        """把 open_id 落到主管行与职位快照上，并写留痕；返回（职位, 给主管的回话）。"""
+        """把外部账号落到渠道级绑定与职位快照上，并写留痕；返回（职位, 给主管的回话）。"""
         from_state = supervisor.code
-        supervisor.bound_open_id = open_id
-        if chat_id:
-            supervisor.chat_id = chat_id
+        repository = SupervisorRepository(self.session)
+        await repository.upsert_binding(
+            supervisor,
+            channel=channel,
+            external_user_id=open_id,
+            chat_id=chat_id,
+        )
         await self.session.flush()
 
-        # 职位行上的 supervisor_open_id 是冗余字段（历史代码靠它找主管），
-        # 绑定后立刻对齐，避免「绑定成功但派发还发到旧号」这种半截状态。
+        # 职位行上的 supervisor_open_id 是冗余字段（历史代码靠它做邮件回信匹配），
+        # 只对飞书投影：钉钉 userId 写进去会让后续按邮箱回信的主管匹配失败。
         positions = await self._positions_of(supervisor)
-        for position in positions:
-            position.supervisor_open_id = open_id
+        if channel == Channel.FEISHU:
+            for position in positions:
+                position.supervisor_open_id = open_id
         await self.session.flush()
 
         await self.events.record(
             "supervisor.bound",
-            actor=Actor.SUPERVISOR if source == "feishu_group_claim" else Actor.HR,
+            actor=Actor.SUPERVISOR if source == "im_group_claim" else Actor.HR,
             object_type="supervisor",
             object_id=supervisor.id,
             detail={
@@ -2351,6 +2363,7 @@ class FeedbackService:
                 "department": supervisor.department,
                 "open_id": open_id,
                 "chat_id": chat_id,
+                "channel": channel,
                 "positions": [p.code for p in positions],
                 "source": source,
                 "request_event_id": request_event_id,
@@ -2493,7 +2506,7 @@ class FeedbackService:
             )
             return FeedbackOutcome(handled=True, action="bind_conflict", reply_text=notice)
 
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self._hr_user_id(inbound)
 
         # G-07：首次绑定默认要 HR 确认。确认前**不写** bound_open_id：
         # 申请人仍是被 `_resolve_supervisor` 认不出的陌生人，说任何排期指令都会被拒绝。
@@ -2528,6 +2541,7 @@ class FeedbackService:
                     "department": supervisor.department,
                     "open_id": open_id,
                     "chat_id": inbound.thread_id or "",
+                    "channel": inbound.channel,
                 },
                 note="主管申请自助绑定，等待 HR 确认",
             )
@@ -2559,7 +2573,11 @@ class FeedbackService:
             )
 
         positions, reply = await self._apply_binding(
-            supervisor, open_id, inbound.thread_id or "", source="feishu_group_claim"
+            supervisor,
+            open_id,
+            inbound.thread_id or "",
+            source="im_group_claim",
+            channel=inbound.channel,
         )
         await self.notification.notify_supervisor(
             open_id, reply, thread_key=f"bind:{open_id}", kind="bind_ok"
@@ -2593,7 +2611,7 @@ class FeedbackService:
         权限：只认 ``HR_FEISHU_OPEN_ID`` 本人。绑错部门等于把简历发给了错误的人，
         解绑必须是 HR 的动作，不能谁在群里说一句就把别人的号摘掉。
         """
-        if inbound.channel != Channel.FEISHU:
+        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
             return None
         text = (inbound.text or "").strip()
         if not text or not _UNBIND_HINT_RE.search(text):
@@ -2614,7 +2632,7 @@ class FeedbackService:
             )
             return FeedbackOutcome(handled=True, action="unbind_help", reply_text=notice)
 
-        hr_open_id = (self.settings.hr_feishu_open_id or "").strip()
+        hr_open_id = self._hr_user_id(inbound)
         if not hr_open_id or inbound.sender_id != hr_open_id:
             notice = (
                 f"解绑只能由 HR 操作。现在说的是「{target}」，"
@@ -2648,9 +2666,7 @@ class FeedbackService:
             return FeedbackOutcome(handled=True, action="unbind_noop", reply_text=notice)
 
         had = supervisor.effective_open_id
-        supervisor.bound_open_id = None
-        supervisor.chat_id = ""
-        await self.session.flush()
+        await repository.delete_binding(supervisor, channel=inbound.channel)
         # 职位快照回到「配置里的号」（可能为空）——留着旧号会让下一轮派发继续发给他。
         positions = await self._positions_of(supervisor)
         for position in positions:
@@ -2667,8 +2683,9 @@ class FeedbackService:
                 "open_id": had,
                 "positions": [p.code for p in positions],
                 "by": inbound.sender_id,
+                "channel": inbound.channel,
             },
-            note="HR 在群里解绑该部门主管的飞书号",
+            note="HR 在群里解绑该部门主管的 IM 账号",
         )
         notice = (
             f"已解绑「{supervisor.department}」（原绑定 …{had[-6:]}）。\n"
@@ -2735,7 +2752,7 @@ class FeedbackService:
 
     async def _resolve_supervisor(self, inbound: InboundMessage) -> Supervisor | None:
         """飞书按 open_id 认人，邮件按发件地址认人——两条路径都落到同一张 supervisors 表。"""
-        if inbound.channel == Channel.FEISHU:
+        if inbound.channel in (Channel.FEISHU, Channel.DINGTALK):
             return await self._supervisor_by_open_id(inbound.sender_id)
         return await self._supervisor_by_email(inbound.sender_id)
 
@@ -2840,12 +2857,13 @@ class FeedbackService:
         )
 
     async def _record_inbound(self, inbound: InboundMessage, supervisor: Supervisor) -> Message:
+        channel = inbound.channel
         message = await self.messages.add(
             Message(
-                channel=Channel.FEISHU if inbound.channel == "feishu" else Channel.EMAIL,
+                channel=channel,
                 direction=Direction.INBOUND,
                 sender=inbound.sender_id,
-                recipient="ai-hr-robot" if inbound.channel == "feishu" else self.settings.hr_mailbox,
+                recipient="ai-hr-robot" if channel != Channel.EMAIL else self.settings.hr_mailbox,
                 subject=inbound.subject,
                 body=inbound.text,
                 external_id=inbound.message_id,

@@ -25,6 +25,7 @@ from model.base import JSONBType, TimestampMixin, UTCDateTime
 
 class Channel:
     FEISHU = "feishu"
+    DINGTALK = "dingtalk"
     EMAIL = "email"
 
 

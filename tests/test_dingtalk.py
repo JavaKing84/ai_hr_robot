@@ -380,3 +380,113 @@ def test_live_mode_needs_only_two_credentials(settings: Settings) -> None:
     message = str(exc.value)
     assert "DINGTALK_APP_SECRET" in message
     assert "DINGTALK_ROBOT_CODE" not in message
+
+
+# ---------------------------------------------------------------- 群推送与 @
+async def test_push_text_uses_group_when_configured(settings: Settings) -> None:
+    """``PUSH_TARGET=group`` 时与飞书语义一致：优先发群，而不是发单聊。"""
+    client = DingTalkClient(
+        live_settings(settings, dingtalk_chat_id="cid_tech_group", dingtalk_push_target="group")
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/oauth2/accessToken"):
+            return ok_json({"accessToken": "tok", "expireIn": 7200})
+        return ok_json({"processQueryKey": "pq_001"})
+
+    install_transport(client, handler)
+    result = await client.push_text("manager_001", "今日摘要")
+
+    assert result.ok is True
+    body = json.loads(requests[-1].content)
+    assert body["openConversationId"] == "cid_tech_group"
+    assert "userIds" not in body
+
+
+async def test_group_text_carries_mentions_and_at_all(settings: Settings) -> None:
+    """``DINGTALK_MENTION_USER_IDS`` 不再只是配置项：要真的进 msgParam。"""
+    client = DingTalkClient(
+        live_settings(
+            settings,
+            dingtalk_chat_id="cid_tech_group",
+            dingtalk_mention_user_ids="u1, u2",
+        )
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/oauth2/accessToken"):
+            return ok_json({"accessToken": "tok", "expireIn": 7200})
+        return ok_json({"processQueryKey": "pq_001"})
+
+    install_transport(client, handler)
+    await client.send_group_text("请确认", at_all=True)
+
+    body = json.loads(requests[-1].content)
+    params = json.loads(body["msgParam"])
+    assert params["content"] == "请确认"
+    assert params["atUserIds"] == ["u1", "u2"]
+    assert params["atAll"] is True
+
+
+async def test_token_invalidated_and_retried_on_401(settings: Settings) -> None:
+    """accessToken 被后台重置时应清缓存重取一次，而不是记成业务失败。"""
+    import time
+
+    client = DingTalkClient(live_settings(settings, dingtalk_chat_id="cid_tech_group"))
+    client._token = "stale"
+    client._token_expire_at = time.time() + 3600
+    tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/oauth2/accessToken"):
+            return ok_json({"accessToken": "fresh", "expireIn": 7200})
+        tokens.append(request.headers.get("x-acs-dingtalk-access-token", ""))
+        if len(tokens) == 1:
+            return httpx.Response(401, json={"message": "token expired"})
+        return ok_json({"processQueryKey": "pq_002"})
+
+    install_transport(client, handler)
+    result = await client.send_group_text("hello")
+
+    assert result.ok is True
+    assert tokens == ["stale", "fresh"]
+
+
+# ---------------------------------------------------------------- 渠道级绑定
+async def test_binding_survives_channel_switch(session, settings: Settings) -> None:
+    """飞书/钉钉绑定各自保留，切换渠道只换投影，不丢另一边的数据。"""
+    from model.supervisor import Supervisor
+    from repository.position import SupervisorRepository
+
+    repository = SupervisorRepository(session)
+    supervisor = Supervisor(
+        name="张伟",
+        title="张总",
+        department="切换测试部",
+        code="channel-switch-test",
+        email="switch@example.com",
+    )
+    session.add(supervisor)
+    await session.flush()
+
+    await repository.upsert_binding(
+        supervisor, channel="feishu", external_user_id="ou_feishu_1", chat_id="oc_feishu"
+    )
+    await repository.upsert_binding(
+        supervisor, channel="dingtalk", external_user_id="staff_ding_1", chat_id="cid_ding"
+    )
+
+    await repository.activate_channel("feishu")
+    assert supervisor.bound_open_id == "ou_feishu_1"
+    assert supervisor.chat_id == "oc_feishu"
+
+    await repository.activate_channel("dingtalk")
+    assert supervisor.bound_open_id == "staff_ding_1"
+    assert supervisor.chat_id == "cid_ding"
+
+    binding = await repository.get_binding(supervisor.id, "feishu")
+    assert binding is not None and binding.external_user_id == "ou_feishu_1"

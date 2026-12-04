@@ -5,7 +5,9 @@ from model.email_thread import EmailThread, ThreadKind
 from model.event import Actor, Event
 from model.message import Channel, Direction, Message
 from model.position import Position
+from model.runtime_state import RuntimeState
 from model.supervisor import Supervisor
+from model.supervisor_binding import SupervisorBinding
 
 __all__ = [
     "Candidate",
@@ -18,5 +20,7 @@ __all__ = [
     "Direction",
     "Message",
     "Position",
+    "RuntimeState",
     "Supervisor",
+    "SupervisorBinding",
 ]

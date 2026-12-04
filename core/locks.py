@@ -31,6 +31,10 @@ LOCK_MIGRATION = 918_003
 LOCK_FEISHU_POLL = 918_004
 #: 待确认超时提醒 + 面试前 24h/1h 提醒（G-03 / G-05）
 LOCK_FOLLOWUP = 918_005
+#: 钉钉 Stream 单活：多副本里只允许一个副本消费消息
+LOCK_DINGTALK_STREAM = 918_006
+#: 渠道切换 / 绑定投影：同一时间只允许一个副本执行
+LOCK_CHANNEL_SWITCH = 918_007
 
 
 @asynccontextmanager
@@ -61,7 +65,9 @@ async def advisory_lock(engine: AsyncEngine, key: int, *, name: str = "") -> Asy
 
 
 __all__ = [
+    "LOCK_CHANNEL_SWITCH",
     "LOCK_DAILY_CYCLE",
+    "LOCK_DINGTALK_STREAM",
     "LOCK_FEISHU_POLL",
     "LOCK_FOLLOWUP",
     "LOCK_INBOUND_POLL",
