@@ -117,6 +117,15 @@ _NOT_A_PERSON_WORDS = (
 )
 
 
+def _im_label(channel: str) -> str:
+    """面向用户的渠道称呼：钉钉 / 飞书。
+
+    绑定类文案原来写死「飞书账号」，切到钉钉后主管会看到「绑定飞书账号」，
+    以为自己还要再装一个飞书。文案跟着入站渠道走即可，逻辑不变。
+    """
+    return "钉钉" if channel == Channel.DINGTALK else "飞书"
+
+
 def _match_department(text: str, departments: list[str]) -> str | None:
     """从一句话里认出「哪个部门」。认不出返回 None。
 
@@ -466,7 +475,9 @@ class FeedbackService:
         target_ids = [row.id for row in targets]
         # 回执文案要说清「他是在哪儿确认的」：从邮件回「确认」的人，看到
         # 「已在飞书确认」会以为自己点错了地方，甚至再回一遍。
-        source = "邮件" if inbound.channel == Channel.EMAIL else "飞书"
+        # 非邮件渠道一律写「飞书」是旧假设，钉钉下会回「已按您在飞书里的确认」——
+        # 他明明在钉钉里发的，只会以为自己说错了地方。
+        source = "邮件" if inbound.channel == Channel.EMAIL else _im_label(inbound.channel)
 
         if cancel and not confirm:
             cancelled = await self.notification.cancel_pending_interview_notices(target_ids)
@@ -1182,7 +1193,7 @@ class FeedbackService:
         current = holder.scalars().first()
         if current is not None and current.code != draft.name:
             reply = (
-                f"你已经绑定{current.department or current.code}，一个飞书号只能管一个部门。\n"
+                f"你已经绑定{current.department or current.code}，一个账号只能管一个部门。\n"
                 "请先解绑原部门，或换一位新部门主管来发起。"
             )
             await self.notification.notify_supervisor(
@@ -1310,7 +1321,7 @@ class FeedbackService:
         ):
             reply = (
                 f"创建失败：{draft.supervisor_name}已经绑定"
-                f"{current.department or current.code}，一个飞书号只能管一个部门。"
+                f"{current.department or current.code}，一个账号只能管一个部门。"
             )
             await self.notification.notify_supervisor(
                 hr_open_id, reply, kind="department_bind_conflict"
@@ -2369,8 +2380,10 @@ class FeedbackService:
                 "request_event_id": request_event_id,
             },
             note=(
-                "主管在群里自助绑定飞书账号"
-                if source == "feishu_group_claim"
+                f"主管在群里自助绑定{_im_label(channel)}账号"
+                # im_group_claim 是当前实际传的 source（两个平台共用），
+                # feishu_group_claim 是历史写法，两者都算自助绑定。
+                if source in ("im_group_claim", "feishu_group_claim")
                 else "HR 确认绑定申请后生效"
             ),
         )
@@ -2386,7 +2399,7 @@ class FeedbackService:
     async def _try_bind_supervisor(
         self, inbound: InboundMessage, *, current: Supervisor | None = None
     ) -> FeedbackOutcome | None:
-        """陌生人说「绑定技术部」时，把他的飞书号认领到该部门。
+        """陌生人说「绑定技术部」时，把他的 IM 账号认领到该部门。
 
         为什么走这条路而不是让 HR 填 open_id：
         ``sender.sender_id.open_id`` 由飞书服务端签发、客户端伪造不了，还能自动适配
@@ -2397,12 +2410,17 @@ class FeedbackService:
         - 一个部门只能被绑一次（后到的人不能把先到的人顶掉，否则是静默夺权）；
         - 绑定成功要通知 HR 一句（群里谁都能发这句话，得有人看得见）。
         """
-        if inbound.channel != Channel.FEISHU:
+        # 2026-12-04：原先这里只放行飞书（``!= Channel.FEISHU`` 直接 return None），
+        # 钉钉里 @机器人 说「绑定技术部」会毫无反应。下游整条链路（申请留痕、
+        # HR 确认、按渠道落 supervisor_bindings、解绑）本来就都支持钉钉，
+        # 只差这个入口；放行后两个平台的绑定行为一致。
+        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
             return None
         text = (inbound.text or "").strip()
         if not text or not _BIND_HINT_RE.search(text):
             return None
 
+        label = _im_label(inbound.channel)
         departments = await self._bindable_departments()
         if not departments:
             return None
@@ -2423,7 +2441,7 @@ class FeedbackService:
             else:
                 notice = (
                     "各部门都已经有人认领了，不用再绑。\n"
-                    "如果你确实要接管某个部门，让 HR 在飞书里跟我说一句「解绑部门名」。"
+                    f"如果你确实要接管某个部门，让 HR 在{label}里跟我说一句「解绑部门名」。"
                 )
             await self.notification.notify_supervisor(
                 inbound.sender_id,
@@ -2445,9 +2463,9 @@ class FeedbackService:
                     kind="bind_repeat",
                 )
                 return FeedbackOutcome(handled=True, action="bind_repeat", reply_text=notice)
-            # 一个飞书号只能管一个部门：否则同一个人说「通知张三」，两个部门都以为在跟自己说。
+            # 一个账号只能管一个部门：否则同一个人说「通知张三」，两个部门都以为在跟自己说。
             notice = (
-                f"你的飞书账号已经绑定到「{current.department}」了，一个号只能管一个部门。\n"
+                f"你的{label}账号已经绑定到「{current.department}」了，一个号只能管一个部门。\n"
                 "要换部门请先让 HR 跟我说一句「解绑" + current.department + "」。"
             )
             await self.notification.notify_supervisor(
@@ -2477,7 +2495,7 @@ class FeedbackService:
             notice = (
                 f"「{supervisor.department}」已经由 {supervisor.name} 绑定了"
                 f"（{supervisor.title or '主管'}）。\n"
-                "如果确实要换人，请 HR 在飞书里跟我说一句「解绑" + supervisor.department + "」。"
+                f"如果确实要换人，请 HR 在{label}里跟我说一句「解绑" + supervisor.department + "」。"
             )
             await self.notification.notify_supervisor(
                 open_id,
@@ -2495,7 +2513,7 @@ class FeedbackService:
         claimed = other.scalars().first()
         if claimed is not None:
             notice = (
-                f"你的飞书账号已经绑定到「{claimed.department}」了，一个号只能管一个部门。\n"
+                f"你的{label}账号已经绑定到「{claimed.department}」了，一个号只能管一个部门。\n"
                 "要换部门请先联系 HR 解绑。"
             )
             await self.notification.notify_supervisor(
@@ -2552,7 +2570,7 @@ class FeedbackService:
             await self.notification.notify_supervisor(open_id, notice, kind="bind_pending")
             await self.notification.notify_supervisor(
                 hr_open_id,
-                f"「{supervisor.department}」有人申请绑定飞书账号（{supervisor.name}，…{open_id[-6:]}）。\n"
+                f"「{supervisor.department}」有人申请绑定{label}账号（{supervisor.name}，…{open_id[-6:]}）。\n"
                 f"确认请回复「同意绑定{supervisor.department}」，"
                 f"不同意请回复「拒绝绑定{supervisor.department}」。",
                 kind="bind_request_hr",
@@ -2586,7 +2604,7 @@ class FeedbackService:
         if hr_open_id and hr_open_id != open_id:
             await self.notification.notify_supervisor(
                 hr_open_id,
-                f"「{supervisor.department}」的主管已绑定飞书账号（{supervisor.name}，…{open_id[-6:]}）。\n"
+                f"「{supervisor.department}」的主管已绑定{label}账号（{supervisor.name}，…{open_id[-6:]}）。\n"
                 f"如果这不是你们安排的人，回「解绑{supervisor.department}」即可。",
                 kind="bind_notice_hr",
             )
@@ -2728,7 +2746,9 @@ class FeedbackService:
         代价控制：同一个人 10 分钟内只解释一次。群里闲聊的人不会每句话都收到骚扰，
         但真想用的人一定拿得到下一步该干什么。
         """
-        if inbound.channel != Channel.FEISHU or not inbound.sender_id:
+        # 2026-12-04：原先只对飞书生效，钉钉里陌生同事说错话时机器人完全不吭声，
+        # 会被当成「机器人坏了」。两个平台都回，文案里的渠道名跟着入站渠道走。
+        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK) or not inbound.sender_id:
             return ""
         open_id = inbound.sender_id
         thread_key = f"unknown-sender:{open_id}"
@@ -2744,7 +2764,7 @@ class FeedbackService:
         if depts:
             how = f"如果你是我们登记过的主管，回一句「绑定{depts[0]}」就能认领（部门名换成你自己的）。"
         else:
-            how = "如果你是我们登记过的主管，请联系 HR 登记你的飞书账号。"
+            how = f"如果你是我们登记过的主管，请联系 HR 登记你的{_im_label(inbound.channel)}账号。"
         text = f"我这边没认出您的身份，这条消息没有处理。\n{how}"
         await self.notification.notify_supervisor(open_id, text, thread_key=thread_key, kind="unknown_sender")
         logger.info("feedback.unknown_sender_replied", extra=log_extra(open_id=open_id[-8:]))

@@ -105,7 +105,7 @@ curl -s http://127.0.0.1:8000/health
 
 | 目录 / 接口 | 内容 |
 |---|---|
-| `var/logs/` | 结构化日志（JSON 行）；`grep` 关键事件即可定位一次闭环 |
+| `var/logs/app.log` | 结构化日志（JSON 行），10MB × 5 自动轮转；`LOG_TO_FILE=0` 关闭。`grep` 关键事件即可定位一次闭环 |
 | `var/outbox/mail/*.eml` | mock 模式下所有出站邮件（内容与真实发送完全一致，I-11） |
 | `var/packages/` | 发给主管的简历打包结果 |
 | `var/resumes/` | 收进来的简历原件（带时间戳前缀，避免重名） |

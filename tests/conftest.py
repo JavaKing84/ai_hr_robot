@@ -43,6 +43,10 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 
+# 测试不写 var/logs/app.log：一次全量跑下来会把线上日志挤出轮转窗口，
+# 而且测试输出本来就由 pytest 捕获。需要看日志时单独设 LOG_TO_FILE=1。
+os.environ.setdefault("LOG_TO_FILE", "0")
+
 from client.mailbox import InboundEmail, parse_email_bytes
 from config.settings import BASE_DIR, Settings
 from core.db import (

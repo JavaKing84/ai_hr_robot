@@ -202,7 +202,7 @@ interview_notified                          已邮件通知
 | 飞书加密推送 | `live` 模式下若 SDK 不提供 `AESCipher` 会抛 `configuration_error`，需在后台关加密或网关层解密；**不自行实现 AES** |
 | 归位靠关键词 | 简历没写岗位且关键词不足时不会瞎猜，停在 `received` 等人工 |
 | 单进程调度 | APScheduler 内存 job store；多副本部署需换共享 job store + 分布式锁 |
-| 建表用 `create_all` | 未引入 Alembic（表结构稳定后再上） |
+| 已引入 Alembic | 2026-11-13 起表结构一律走版本化迁移（`migrations/versions/`，head 见 `alembic current`）；应用启动时 `upgrade head`（`AUTO_MIGRATE=false` 可关）。`create_all` 只在测试与一次性脚本里用 |
 | 越界日期 | 「下个月 30 号」这类在 28/29 天月份里解析为 `None`，退化为「只给时间」分支 |
 | Docker 链路 | `Dockerfile` / `docker-compose.yml` 已写，需本机 Docker 起来实跑一次验收 |
 
@@ -217,10 +217,12 @@ interview_notified                          已邮件通知
 | `AGENT.md` | 本文件：边界、环境、配置、纪律、状态机 |
 | `DECISIONS.md` | 决策台账：为什么这么设计、与契约的偏差、明确不做 |
 | `docs/改动记录.md` | **每次改动都追加一条**：改了什么 / 为什么 / 改了哪些文件 / 怎么验证 |
-| `最简测试指南.md` | 用真邮箱 + 真飞书实测一遍的操作手册 |
-| `docs/unattended-protocol.md` | 无人值守部署、监控、故障处置 |
-| `docs/database-setup.md` | PostgreSQL 配置与旧库迁移 |
-| `docs/llm-setup.md` | LLM 接入与降级配置 |
-| `docs/known-limitations.md` | 限制的修复记录 |
-| `docs/architecture.md` | 分阶段时序图 |
-| `docs/testing-report.md` | 测试覆盖矩阵 |
+| `docs/archive/最简测试指南_v2_20261108.md` | 用真邮箱 + 真飞书实测一遍的操作手册（历史版） |
+| `docs/ops/unattended-protocol.md` | 无人值守部署、监控、故障处置 |
+| `docs/ops/pg-deployment.md` | **PostgreSQL 部署手册**：两种拓扑、迁移、备份恢复、升级回滚、排障 |
+| `docs/ops/database-setup.md` | PostgreSQL 连接串与环境分工（配置说明） |
+| `docs/ops/llm-setup.md` | LLM 接入与降级配置 |
+| `docs/ops/钉钉机器人创建清单.md` | 钉钉企业内部应用机器人从零创建步骤 |
+| `docs/quality/Bug修复说明_20261112.md` | 历史缺陷的修复记录 |
+| `docs/design/architecture.md` | 分阶段时序图 |
+| `docs/design/钉钉适配方案.md` | 钉钉 Stream 接入的设计与取舍 |

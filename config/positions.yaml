@@ -2,7 +2,8 @@
 # ai-hr 业务配置（HR 可直接编辑，下一轮定时任务即生效）
 #
 # 结构：company / schedule / mailbox / departments[] -> supervisor + positions[]
-#   - supervisor.feishu_open_id：ou_048ff51b33c1a4e36a7ef00190c40556（本人 open_id，非群 chat_id；2026-11-14 换成群里实测到的真实 open_id）
+#   - supervisor.feishu_open_id：ou_0edeaddbaf1799f608dadc57d591e030（本人「王静」的 open_id，非群 chat_id；2026-12-04 用群成员接口逐人核对过）
+#     注：这里只是注释示例，实际 supervisor 下留空即「等主管自己认领」；open_id 不能跨应用复用。
 #   - supervisor.email：18786112948@163.com
 #   - positions[].screening：硬性条件（不过即淘汰）+ 加权项（0-100 归一化打分）
 #   - threshold：加权得分及格线，低于此线视为未通过
@@ -42,7 +43,7 @@ departments:
     supervisor:
       name: 张伟
       title: 张总
-      feishu_open_id: ou_048ff51b33c1a4e36a7ef00190c40556
+      feishu_open_id: ""
       email: 18786112948@163.com
     positions:
       - code: backend_senior

@@ -126,6 +126,12 @@ class DingTalkStreamService:
             conn = None
             try:
                 conn = await self.container.engine.connect()
+                # 取锁连接用 AUTOCOMMIT：``pg_try_advisory_lock`` 是**会话级**锁，
+                # 与事务无关。默认 autobegin 会把这条连接一直留在
+                # ``idle in transaction``（实测 37 分钟不结束），持有旧快照、
+                # 挡住该库的 autovacuum；PG 若配了 idle_in_transaction_session_timeout
+                # 还会直接把连接掐掉，单活锁随之丢失。
+                await conn.execution_options(isolation_level="AUTOCOMMIT")
                 acquired = bool(
                     await conn.scalar(
                         text("SELECT pg_try_advisory_lock(:key)"),

@@ -98,9 +98,14 @@ class Settings(BaseSettings):
     dingtalk_robot_code: str = ""
     #: Stream 长连接用的 Client ID，一般与 app_key 相同。留空则自动取 app_key。
     dingtalk_client_id: str = ""
-    #: 默认推送群的会话 ID。**通常留空**：钉钉群 ID 会跟着第一条入站消息自动
-    #: 带回（飞书那边要人抄进配置，钉钉不用）。只有多群部署、需要指定固定群时才填。
+    #: 默认推送群的会话 ID（openConversationId）。**建议填**：留空时靠第一条入站
+    #: 消息在内存里学到，进程一重启就丢，首轮推送会失败到有人再 @ 一次机器人为止。
+    #: 取法：在群里 @机器人 说一句话，日志 ``dingtalk.inbound_without_staff_id``
+    #: 的相邻记录或 ``messages`` 表里的 thread_id 就是它。
     dingtalk_chat_id: str = ""
+    #: HR 协调群（HR + 机器人）的会话 ID。第一版单群部署时留空即可，
+    #: 留空则 HR 相关消息回退到 ``dingtalk_chat_id`` 那个群。
+    dingtalk_hr_chat_id: str = ""
     #: 默认推送目标：group = 全部出站消息进群；user = 走单聊。
     #: 与飞书 ``FEISHU_PUSH_TARGET`` 同义，保持两平台行为一致。
     dingtalk_push_target: Literal["group", "user"] = "group"
@@ -350,6 +355,16 @@ class Settings(BaseSettings):
         return self.im_channel == "dingtalk"
 
     @property
+    def im_is_feishu(self) -> bool:
+        """当前 IM 通道是不是飞书。
+
+        ``api/v1/feishu.py`` 的 webhook 入口用它挡「切到钉钉后飞书后台还在投递」
+        的情况。``im_channel`` 是 ``Literal``，两个判定互补，不会同时为真，
+        也不会同时为假。
+        """
+        return self.im_channel == "feishu"
+
+    @property
     def dingtalk_client_id_value(self) -> str:
         """Stream 长连接用的 Client ID：没单独配就沿用 app_key。"""
         return (self.dingtalk_client_id or self.dingtalk_app_key or "").strip()
@@ -372,6 +387,29 @@ class Settings(BaseSettings):
     def dingtalk_group_push(self) -> bool:
         """是否把出站消息发到群（而不是单聊）。与飞书 push_target 对齐。"""
         return self.dingtalk_push_target == "group"
+
+    # -------------------------------------------------- 渠道无关的群 ID
+    # 为什么要有这两个属性：``service/notification.py`` 里有三处兜底直接读
+    # ``feishu_chat_id`` / ``feishu_hr_chat_id``。切到钉钉后这两个值仍是飞书的
+    # 群 ID（或空），于是「HR 告警」「面试确认」会静默发不出去——不报错、只少一条
+    # 消息，最难查。把「当前渠道该用哪个群」收敛到一处，调用方不再关心平台。
+    @property
+    def default_chat_id(self) -> str:
+        """当前渠道的默认群会话 ID（文件没有专属群时发这里）。"""
+        if self.im_is_dingtalk:
+            return (self.dingtalk_chat_id or "").strip()
+        return (self.feishu_chat_id or "").strip()
+
+    @property
+    def hr_chat_id(self) -> str:
+        """HR 协调群：面试通知确认、异常告警固定发这里。
+
+        钉钉第一版单群部署：``DINGTALK_HR_CHAT_ID`` 留空时回退到 ``DINGTALK_CHAT_ID``，
+        两者都空则返回空串，由调用方回退到「全局群 / 单聊」，行为与飞书少配 HR 群时一致。
+        """
+        if self.im_is_dingtalk:
+            return (self.dingtalk_hr_chat_id or self.dingtalk_chat_id or "").strip()
+        return (self.feishu_hr_chat_id or "").strip()
 
     @property
     def chat_channel(self) -> str:

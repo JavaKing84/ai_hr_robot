@@ -1,5 +1,8 @@
 # 数据库配置（PostgreSQL）
 
+> **本文只讲「连接串与环境分工」。** 从零部署到服务器（容器编排、迁移、备份、回滚、排障）
+> 请看 `docs/ops/pg-deployment.md`。
+>
 > 对应改动：`AGENT.md` §4-A.6(a)。**开发、测试、生产三套环境只使用 PostgreSQL**
 > （2026-11-14 起 `core/db.py` 已删除 sqlite 分支，`aiosqlite` 依赖已移除，
 > 非 PG 的连接串会在建引擎时直接报错）。
@@ -40,17 +43,18 @@ docker compose ps
 `docker-compose.yml` 已内置：
 
 - 镜像：`postgres:16-alpine`
-- 用户 / 密码 / 库：`hr` / `hr` / `hr_robot`
-- 端口：`5432:5432`
-- 健康检查：`pg_isready -U hr -d hr_robot`
+- 用户 / 库：`hr` / `hr_ai_robot`
+- 口令：由 `.env` 的 `POSTGRES_PASSWORD` 决定（首次初始化空卷时生效，默认 `please-change-me`）
+- 端口：`127.0.0.1:5432:5432`（只绑回环，不对外）
+- 健康检查：`pg_isready -U hr -d hr_ai_robot`
 
 ### 方式 B：本机已装 PostgreSQL
 
 手动创建用户与库（库**不会**被 `create_all` 自动创建）：
 
 ```bash
-psql -U postgres -c "CREATE ROLE hr LOGIN PASSWORD 'hr';"
-psql -U postgres -c "CREATE DATABASE hr_robot OWNER hr;"
+psql -U postgres -c "CREATE ROLE hr LOGIN PASSWORD '换成你的口令';"
+psql -U postgres -c "CREATE DATABASE hr_ai_robot OWNER hr;"
 ```
 
 ---
@@ -74,8 +78,14 @@ DATABASE_URL=postgresql+asyncpg://hr:hr@localhost:5432/hr_ai_robot
 
 ### 3.3 生产（docker-compose 内）
 
-无需改：`docker-compose.yml` 的 app 侧本来就是
-`postgresql+asyncpg://hr:hr@postgres:5432/hr_ai_robot`（容器内服务名 `postgres`，非 `localhost`）。
+`docker-compose.yml` 的 app 侧会**覆盖**成
+`postgresql+asyncpg://hr:${POSTGRES_PASSWORD}@postgres:5432/hr_ai_robot`
+（容器内服务名 `postgres`，非 `localhost`）。也就是说：
+
+- 走「同机容器」拓扑：`.env` 里的 `DATABASE_URL` **不生效**，真正起作用的是 `POSTGRES_PASSWORD`；
+- 走「远程库」拓扑：必须用 `docker-compose.override.yml` 覆盖，单改 `.env` 无效。
+
+详见 `docs/ops/pg-deployment.md` §1、§4.3。
 
 ---
 
@@ -83,7 +93,8 @@ DATABASE_URL=postgresql+asyncpg://hr:hr@localhost:5432/hr_ai_robot
 
 ```bash
 # 1) 建表 + 写入测试公司（能连上 PG 即成功）
-./.venv/Scripts/python.exe scripts/seed.py --reset
+#    注意：不要加 --reset——它只允许 *_test / *_e2e 库，本地/生产库会被护栏直接拒绝
+./.venv/Scripts/python.exe scripts/seed.py
 
 # 2) 完整闭环（mock 模式下无需真实飞书/邮件凭证）
 ./.venv/Scripts/python.exe scripts/demo.py
@@ -92,8 +103,8 @@ DATABASE_URL=postgresql+asyncpg://hr:hr@localhost:5432/hr_ai_robot
 curl -s http://127.0.0.1:8000/health
 ```
 
-预期：`seed.py --reset` 在 PG 上建表并打印「公司：…」；`demo.py` 跑通；`/health` 的
-`components.database` 为 `postgresql+asyncpg`（`database_url.split("://")[0]`）。
+预期：`seed.py` 在 PG 上同步配置并打印「公司：…」；`demo.py` 跑通；`/health` 的
+`components.database` 为 `postgresql+asyncpg`、`database_ok` 为 `true`。
 
 ---
 

@@ -390,7 +390,7 @@ class NotificationService:
             supervisor = row.scalars().first()
             if supervisor is not None and (supervisor.chat_id or "").strip():
                 return supervisor.chat_id.strip()
-        return (self.settings.feishu_chat_id or "").strip()
+        return self.settings.default_chat_id
 
     async def _alert_unbound_supervisor(self, position: Position) -> None:
         """主管没绑号导致发不出去时，第一时间告诉 HR 该找谁。
@@ -1098,7 +1098,7 @@ class NotificationService:
                     "recipient": record.recipient,
                     "subject": record.subject,
                 },
-                note="HR 在飞书回复取消，面试通知作废且未投递",
+                note="HR 回复取消，面试通知作废且未投递",
             )
             cancelled += 1
 
@@ -1563,12 +1563,16 @@ class NotificationService:
         hr_open_id = self.settings.hr_im_user_id
         # 切到钉钉后，存量主管可能还只有飞书 open_id 投影。直接拿它调钉钉接口
         # 会得到「用户不存在」，看上去像系统坏了。这里提前拦住并告警 HR。
+        # 判定必须看「是不是飞书号形态」（ou_ 前缀）：钉钉 userId / staffId 是纯数字
+        # 或工号，永远不会以 ou_ 开头。2026-12-04 之前这里只判断「不在 dingtalk
+        # 绑定表里」，结果正在申请绑定的钉钉主管（还没有绑定记录）连
+        # 「申请已提交，等 HR 确认」都收不到——绑定流程直接卡死。
         if (
             self.settings.im_is_dingtalk
             and open_id
             and open_id != hr_open_id
             and not target_chat
-            and not open_id.startswith("cid")
+            and open_id.startswith("ou_")
         ):
             bound = await self.session.execute(
                 select(SupervisorBinding.id)
@@ -1587,9 +1591,11 @@ class NotificationService:
                     f"主管 {open_id} 还没有在钉钉完成绑定，这条消息未发送：{text[:80]}"
                 )
                 return NoticeResult(ok=False, detail="dingtalk_supervisor_not_bound")
-        if not target_chat and open_id and open_id == hr_open_id and not self.settings.im_is_dingtalk:
-            # FEISHU_HR_CHAT_ID 是飞书群 ID，钉钉模式下不能拿来用；钉钉走绑定群或全局群。
-            target_chat = (self.settings.feishu_hr_chat_id or "").strip()
+        if not target_chat and open_id and open_id == hr_open_id:
+            # hr_chat_id 已按当前渠道取值（飞书 FEISHU_HR_CHAT_ID / 钉钉 DINGTALK_HR_CHAT_ID）。
+            # 平台判断收敛在配置层，这里只回答「HR 该进哪个群」——原实现写死
+            # feishu_hr_chat_id，切到钉钉后 HR 告警与面试确认会静默发不出去。
+            target_chat = self.settings.hr_chat_id
         if not target_chat and open_id and open_id != hr_open_id:
             if open_id.startswith("oc_"):
                 # 历史调用方把「群 chat_id」放在 open_id 参数里，直接按会话发。
@@ -1635,7 +1641,14 @@ class NotificationService:
         return (supervisor.chat_id or "").strip() if supervisor is not None else ""
 
     def _feishu_recipient(self, open_id: str) -> str:
-        """留痕里的收件人：群模式下记 feishu-group，避免把「群」写成某个人的 open_id。"""
+        """留痕里的收件人：群模式下记 ``<渠道>-group``，避免把「群」写成某个人的 ID。
+
+        方法名沿用历史叫法（8 处调用），但取值按当前渠道走——否则切到钉钉后
+        所有群消息在 ``messages.recipient`` 里都被记成个人 userId，排查时会误判
+        「这条是私聊发的」。
+        """
+        if self.settings.im_is_dingtalk:
+            return "dingtalk-group" if self.settings.dingtalk_group_push else open_id
         return "feishu-group" if self.settings.feishu_group_push else open_id
 
     async def send_receipt_to_supervisor(
@@ -1766,7 +1779,7 @@ class NotificationService:
         return await self.notify_supervisor(
             hr_open_id,
             text,
-            chat_id=(self.settings.feishu_hr_chat_id or "").strip(),
+            chat_id=self.settings.hr_chat_id,
             kind=kind,
             candidate_id=candidate_id,
             position_id=position_id,

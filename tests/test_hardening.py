@@ -613,9 +613,15 @@ async def test_config_sync_reports_shared_supervisor_open_id(container) -> None:
     assert len(config.departments) >= 2, "这个用例需要至少两个部门"
     # 不依赖仓库当前配置长什么样：现场把第二个部门的主管改成和第一个同一个 open_id。
     # 这样即使以后配置里都填了真实且唯一的 open_id，用例仍然测的是「检测逻辑」本身。
+    #
+    # 但配置值可能本来就是空串（切钉钉后各部门 feishu_open_id 有意留空，等主管自己认领），
+    # 直接抄第一个部门的值会得到「空串撞空串」——一对空值并不是配置冲突，
+    # 检测逻辑会（正确地）跳过，用例就会假红。所以这里先保证基准值非空。
     first = config.departments[0].supervisor
     second = config.departments[1].supervisor
-    second.feishu_open_id = first.feishu_open_id
+    shared_open_id = (first.feishu_open_id or "").strip() or "ou_test_shared_supervisor"
+    first.feishu_open_id = shared_open_id
+    second.feishu_open_id = shared_open_id
     second.name = f"{second.name}（撞号）"
 
     async with container.session_factory() as session:
