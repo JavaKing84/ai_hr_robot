@@ -18,7 +18,7 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 
 from config.settings import Settings
-from core.deps import get_container, get_services, get_settings_dep, reload_container
+from core.deps import Services, get_container, get_services, get_settings_dep, reload_container
 from core.logging import get_logger
 from service import config_admin, config_service, config_state
 from service.config_admin import ConfigError, ProviderItem
@@ -80,7 +80,7 @@ async def save_providers(
     payload: dict,
     request: Request,
     settings: Settings = Depends(get_settings_dep),
-    services=Depends(get_services),
+    services: Services = Depends(get_services),
 ) -> dict[str, object]:
     """整表覆盖式保存，和页面点「确认保存」是同一条路径。
 
