@@ -538,3 +538,59 @@ async def test_undo_works_when_other_config_files_changed(
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/system?undone=1"
     assert "FOLLOWUP_POLL_MINUTES=5" in config_env.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# 状态带的「最差」口径
+# --------------------------------------------------------------------------- #
+def test_worst_ignores_info_checks() -> None:
+    """``info`` 是说明，不该压过真正的结论。
+
+    线上抓到过的现象：``IM_CHANNEL=dingtalk`` 且凭证齐全，状态带却显示
+    「飞书/钉钉 未配置」，而同页体检清单里「钉钉凭证 正常」。原因是
+    「IM 渠道（info）」被当成了最差项，``info`` 又排在 ``ok`` 之上。
+    """
+    from service.config_doctor import Check
+    from web.routes import _worst
+
+    ok_case = [
+        Check("im", "IM 渠道", "info", "钉钉（IM_CHANNEL=dingtalk）"),
+        Check("im_cred", "钉钉凭证", "ok", "Client ID：ding***，Secret 已填"),
+    ]
+    level, detail = _worst(ok_case, ("im", "im_cred", "im_chat"))
+    assert level == "ok", f"说明项把好状态压成了 {level}"
+    assert "Secret 已填" in detail
+
+    # 真出了问题还是要报出来
+    bad_case = [
+        Check("im", "IM 渠道", "info", "钉钉（IM_CHANNEL=dingtalk）"),
+        Check("im_cred", "钉钉凭证", "fail", "Client ID 或 Secret 为空"),
+    ]
+    assert _worst(bad_case, ("im", "im_cred"))[0] == "fail"
+
+    # 只有说明项时退回 info（页面显示「待确认」），不能凭空说正常
+    only_info = [Check("mail_mode", "邮件模式", "info", "live")]
+    assert _worst(only_info, ("mail_mode",))[0] == "info"
+
+
+async def test_every_console_page_has_status_strip(config_console) -> None:
+    """状态带是「每页顶部都有」的约定。
+
+    拆页那次 `/admin/im`、`/admin/email`、`/admin/conn` 漏了：它们的渲染函数
+    当时是同步的，拿不到 ``_status_strip`` 的结果，于是三页顶部空空。
+    这条把七个页面一起钉住。
+    """
+    for url in (
+        "/admin",
+        "/admin/models",
+        "/admin/system",
+        "/admin/org",
+        "/admin/im",
+        "/admin/email",
+        "/admin/conn",
+    ):
+        body = (await config_console.get(url)).text
+        assert 'class="statusbar"' in body, f"{url} 顶部没有状态带"
+        assert "已生效" in body or "生效状态未知" in body or "重启后生效" in body, (
+            f"{url} 状态带里没有生效徽标"
+        )

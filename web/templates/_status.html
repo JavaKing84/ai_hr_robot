@@ -2,13 +2,13 @@
 {% if status %}
 <div class="statusbar">
   <span class="pill {{ status.im.level }}" title="{{ status.im.detail }}">
-    <i></i>{{ '飞书/钉钉' }} {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.im.level] }}
+    <i></i>{{ '飞书/钉钉' }} {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '待确认'}[status.im.level] }}
   </span>
   <span class="pill {{ status.mail.level }}" title="{{ status.mail.detail }}">
-    <i></i>邮箱 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.mail.level] }}
+    <i></i>邮箱 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '待确认'}[status.mail.level] }}
   </span>
   <span class="pill {{ status.llm.level }}" title="{{ status.llm.detail }}">
-    <i></i>模型 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.llm.level] }}
+    <i></i>模型 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '待确认'}[status.llm.level] }}
   </span>
 
   <span class="eff {{ status.effect.state }}" title="{{ status.effect.detail }}">

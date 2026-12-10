@@ -600,7 +600,7 @@ def _conn_collect(form: Any, settings: Settings) -> tuple[dict[str, str], list[s
     return updates, errors
 
 
-def _render_conn(
+async def _render_conn(
     request: Request,
     settings: Settings,
     *,
@@ -633,6 +633,7 @@ def _render_conn(
         test_ok=test_ok,
         test_detail=test_detail,
         settings=settings,
+        status=await _status_strip(get_container()),
         legacy_keys=config_admin.detect_legacy_keys(),
     )
 
@@ -647,7 +648,7 @@ async def conn_page(
         return _render(request, "setup_required.html", page="login")
     if not _logged_in(request, settings):
         return RedirectResponse("/admin/login", status_code=303)
-    return _render_conn(request, settings, saved=saved == "1")
+    return await _render_conn(request, settings, saved=saved == "1")
 
 
 @router.get("/admin/im", response_class=HTMLResponse, include_in_schema=False)
@@ -660,7 +661,7 @@ async def im_page(
         return _render(request, "setup_required.html", page="login")
     if not _logged_in(request, settings):
         return RedirectResponse("/admin/login", status_code=303)
-    return _render_conn(request, settings, only="im", saved=saved == "1")
+    return await _render_conn(request, settings, only="im", saved=saved == "1")
 
 
 @router.get("/admin/email", response_class=HTMLResponse, include_in_schema=False)
@@ -673,7 +674,7 @@ async def email_page(
         return _render(request, "setup_required.html", page="login")
     if not _logged_in(request, settings):
         return RedirectResponse("/admin/login", status_code=303)
-    return _render_conn(request, settings, only="email", saved=saved == "1")
+    return await _render_conn(request, settings, only="email", saved=saved == "1")
 
 
 def _only_from_path(path: str) -> str:
@@ -698,18 +699,18 @@ async def conn_save(request: Request, settings: Settings = Depends(get_settings_
     form = await request.form()
     updates, errors = _conn_collect(form, settings)
     if errors:
-        return _render_conn(request, settings, only=only, error="；".join(errors[:3]))
+        return await _render_conn(request, settings, only=only, error="；".join(errors[:3]))
 
     mailbox = str(updates.get("HR_MAILBOX") or settings.hr_mailbox).strip()
     mail_mode = str(updates.get("MAIL_MODE") or settings.mail_mode)
     if mail_mode != "off" and mailbox and "@" not in mailbox:
-        return _render_conn(request, settings, only=only, error=f"HR 邮箱格式不对：{mailbox}")
+        return await _render_conn(request, settings, only=only, error=f"HR 邮箱格式不对：{mailbox}")
 
     try:
         report = config_admin.write_env(updates)
     except OSError as exc:
         logger.error("admin.conn_write_failed", extra={"error": str(exc)})
-        return _render_conn(request, settings, only=only, error=f"写入 .env 失败：{exc}")
+        return await _render_conn(request, settings, only=only, error=f"写入 .env 失败：{exc}")
 
     # 连接层的东西（SMTP/IMAP/IM 客户端）都是在容器构造时抄了一份配置，
     # 不重建容器就会出现「页面显示改了、实际还在用旧值」。
@@ -739,14 +740,14 @@ async def conn_test(request: Request, settings: Settings = Depends(get_settings_
         try:
             result = await container.feishu.push_text(settings.hr_im_user_id, text)
         except Exception as exc:  # noqa: BLE001 - 测试通道出错要显示原因，不能让页面 500
-            return _render_conn(request, settings, only=only, test_kind="im", test_ok=False, test_detail=str(exc))
+            return await _render_conn(request, settings, only=only, test_kind="im", test_ok=False, test_detail=str(exc))
         detail = f"mode={result.mode}" + (f"，失败原因：{result.error}" if result.error else "")
-        return _render_conn(request, settings, only=only, test_kind="im", test_ok=bool(result.ok), test_detail=detail)
+        return await _render_conn(request, settings, only=only, test_kind="im", test_ok=bool(result.ok), test_detail=detail)
 
     if kind == "mail":
         to = (settings.hr_mailbox or "").strip()
         if not to:
-            return _render_conn(
+            return await _render_conn(
                 request,
                 settings,
                 only=only,
@@ -759,11 +760,11 @@ async def conn_test(request: Request, settings: Settings = Depends(get_settings_
                 to=to, subject="ai-hr 配置台自检", body_text=text
             )
         except Exception as exc:  # noqa: BLE001
-            return _render_conn(request, settings, only=only, test_kind="mail", test_ok=False, test_detail=str(exc))
+            return await _render_conn(request, settings, only=only, test_kind="mail", test_ok=False, test_detail=str(exc))
         detail = f"发往 {to}，mode={sent.mode}" + (f"，失败原因：{sent.error}" if sent.error else "")
-        return _render_conn(request, settings, only=only, test_kind="mail", test_ok=bool(sent.ok), test_detail=detail)
+        return await _render_conn(request, settings, only=only, test_kind="mail", test_ok=bool(sent.ok), test_detail=detail)
 
-    return _render_conn(request, settings, only=only, error="没认出要测哪条通道")
+    return await _render_conn(request, settings, only=only, error="没认出要测哪条通道")
 
 
 # --------------------------------------------------------------------------- #
@@ -778,11 +779,20 @@ _LEVEL_RANK = {"ok": 0, "info": 1, "warn": 2, "fail": 3}
 
 
 def _worst(checks: list, keys: tuple[str, ...]) -> tuple[str, str]:
-    """取一组体检项里最差的那条：返回 (级别, 说明)。"""
+    """取一组体检项里最差的那条：返回 (级别, 说明)。
+
+    ``info`` 不参与评选。它是「说明」级别（"IM 渠道 = 钉钉""邮件模式 = live"），
+    不表示有问题；未配置时 ``config_doctor`` 给的是 ``fail``。以前 ``info`` 排在
+    ``ok`` 之上，于是钉钉模式下「IM 渠道（info）」压过「钉钉凭证（ok）」，
+    整条灯显示成「未配置」——凭证明明是好的，页面在说谎。
+    """
     picked = [c for c in checks if c.key in keys]
     if not picked:
         return "info", "没有相关检查"
-    worst = max(picked, key=lambda c: _LEVEL_RANK.get(c.level, 0))
+    graded = [c for c in picked if c.level in ("ok", "warn", "fail")]
+    if not graded:
+        return "info", picked[0].detail
+    worst = max(graded, key=lambda c: _LEVEL_RANK.get(c.level, 0))
     return worst.level, worst.detail
 
 

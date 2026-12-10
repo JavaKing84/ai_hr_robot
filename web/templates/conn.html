@@ -211,7 +211,8 @@
   <div class="row">
     <div style="flex:0 0 auto"><button class="btn primary" type="submit">保存</button></div>
     <div style="flex:1 1 auto" class="hint">
-      {% if is_im %}IM 测试发到 <code>{{ settings.feishu_chat_id or '（未配群）' }}</code>／HR 本人。{% endif %}
+      {# 群 ID 必须跟着当前渠道走：钉钉模式下显示飞书的 oc_ 群只会让人以为测错了地方 #}
+      {% if is_im %}IM 测试发到 <code>{{ settings.default_chat_id or '（未配群）' }}</code>／HR 本人。{% endif %}
       {% if is_mail %}邮件测试发到 <code>{{ settings.hr_mailbox or '（未配 HR 邮箱）' }}</code>。{% endif %}
     </div>
   </div>
