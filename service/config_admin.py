@@ -628,6 +628,60 @@ def write_department_drafts(
     return written
 
 
+def read_department_drafts(draft_dir: Path | None = None) -> dict[str, Path]:
+    """``{部门名: 草稿文件}``——页面上「这条是草稿还是原生配置」全靠它。
+
+    只认带 :data:`MANAGED_MARK` 的文件。人手写的 ``departments.d/xxx.yaml``
+    一样会被加载（合并逻辑不看标记），但它不是配置台生成的，就不该在页面上
+    显示成「草稿」、更不该被「删除草稿」按钮删掉。
+    """
+    import yaml
+
+    out: dict[str, Path] = {}
+    target_dir = Path(draft_dir or default_draft_dir())
+    if not target_dir.is_dir():
+        return out
+    for path in sorted(target_dir.glob("*.yaml")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not text.startswith(MANAGED_MARK):
+            continue
+        try:
+            payload = yaml.safe_load(text) or {}
+        except yaml.YAMLError:
+            continue
+        name = str(payload.get("name") or "").strip() if isinstance(payload, dict) else ""
+        if name:
+            out[name] = path
+    return out
+
+
+def delete_department_draft(
+    department: str, *, draft_dir: Path | None = None, backup: bool = True
+) -> Path | None:
+    """删掉一个部门的草稿（只删程序生成的）。返回被删文件，没有草稿返回 ``None``。
+
+    删之前先把草稿备份进 ``var/backup/env/``：删草稿是「恢复成 positions.yaml
+    的原生配置」，但它也可能删错——尤其当原生配置里根本没有这个主管时。
+    备份是最后一道退路，比让人重填一遍便宜。
+    """
+    path = read_department_drafts(draft_dir).get(department)
+    if path is None:
+        return None
+    if backup:
+        saved = _backup(path)
+        if saved:
+            logger.info("config.draft_backup", extra={"path": str(path), "backup": str(saved)})
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise ConfigError(f"删除草稿文件失败：{exc}") from exc
+    logger.info("config.draft_deleted", extra={"path": str(path), "department": department})
+    return path
+
+
 def _prune_managed_drafts(draft_dir: Path, keep: set[str]) -> None:
     """删掉「程序生成、且部门已不存在」的草稿。人手写的文件一律不动。"""
     import yaml
@@ -667,6 +721,7 @@ __all__ = [
     "WriteReport",
     "backfill_keys",
     "default_draft_dir",
+    "delete_department_draft",
     "detect_legacy_keys",
     "is_masked",
     "latest_backup",
@@ -675,6 +730,7 @@ __all__ = [
     "mask_secret",
     "providers_to_env",
     "raw_providers",
+    "read_department_drafts",
     "read_env",
     "read_env_lines",
     "restore_backup",

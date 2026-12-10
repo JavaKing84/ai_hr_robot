@@ -3,22 +3,19 @@
 
 {% block page_title %}组织与主管{% endblock %}
 {% block page_desc %}
-  左边改「每个部门由谁收简历、谁审批」，右边是只读的实际情况。保存只写
-  <code>config/departments.d/</code> 草稿，<code>positions.yaml</code> 一个字不动，想撤销把草稿删掉即可。
+  一个部门一行。点部门名或「编辑配置」在右侧抽屉里改主管；保存只写
+  <code>config/departments.d/</code> 草稿，<code>positions.yaml</code> 一个字不动。
 {% endblock %}
 {% block page_actions %}
-  {% if rows %}
-  <button class="btn primary" type="submit" form="org-form">
-    <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>保存并生效
-  </button>
-  {% endif %}
+  <span class="note">主管信息改动只进草稿目录</span>
 {% endblock %}
 
 {% block body %}
 {% include "_status.html" %}
 
-{% if saved %}<div class="msg ok">已保存并生效。主管姓名、称呼、邮箱、预置账号都换成了新的。</div>{% endif %}
+{% if saved %}<div class="msg ok">已保存为草稿并重新加载生效。主管姓名、称呼、邮箱、预置账号都换成了新的。</div>{% endif %}
 {% if unbound %}<div class="msg warn">已解绑。该主管需要重新在 IM 里说一句「绑定&lt;部门&gt;」，HR 同意后才会再收到简历包。</div>{% endif %}
+{% if restored %}<div class="msg ok">已删除草稿，这个部门恢复成 <code>positions.yaml</code> 里写的主管。</div>{% endif %}
 {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
 {% if config_error %}<div class="msg err">业务配置文件有问题：{{ config_error }}</div>{% endif %}
 
@@ -33,176 +30,296 @@
 
 <div class="notice info">
   <span>i</span>
-  <div><b>主管 ID 不知道就先留空。</b>留空不影响跑——主管在群里说一句「绑定某某部」就能自己认领，再由 HR 确认。
-  从别的应用抄来的 open_id 是废值，填错比留空更麻烦。</div>
+  <div>修改部门主管信息只会保存为草稿，<b>不会影响正在运行的生产配置</b>。想撤销删掉草稿即可。</div>
 </div>
 
-<form method="post" action="/admin/org" id="org-form">
-  <div class="grid2">
-    {% for row in rows %}
-    <div class="dept">
-      <div class="dept-h">
-        <div class="av">{{ row.name[:1] }}</div>
-        <b>{{ row.name }}</b>
-        <span class="badge {{ 'ok' if row.state == 'approved' else ('warn' if row.state == 'pending' else 'info') }}">{{ row.state_label }}</span>
-      </div>
+{% set short_state = {'approved': '已同意', 'pending': '待确认', 'unbound': '未绑定'} %}
+{% set badge_state = {'approved': 'ok', 'pending': 'warn', 'unbound': 'fail'} %}
 
-      <div class="dept-b deptcols">
-        <div>
-          <div class="subh">主管信息<span class="tag">可改</span></div>
-          <input type="hidden" name="dept" value="{{ row.name }}">
-          <div class="fields">
-            <div class="f">
-              <label>主管姓名</label>
-              <input type="text" name="sup_name" value="{{ row.supervisor.name }}" placeholder="还没设置">
-              <div class="hint">只用于消息里怎么称呼</div>
-            </div>
-            <div class="f">
-              <label>称呼</label>
-              <input type="text" name="sup_title" value="{{ row.supervisor.title }}" placeholder="张总">
-            </div>
-            <div class="f">
-              <label>邮箱（简历包抄送）</label>
-              <input type="text" name="sup_email" value="{{ row.supervisor.email }}" placeholder="留空则不抄送">
-            </div>
-            <div class="f">
-              <label>{{ '钉钉 userid' if row.channel == 'dingtalk' else '飞书 open_id' }}</label>
-              <input type="text" class="mono" name="sup_open_id" value="{{ row.supervisor.feishu_open_id }}"
-                     placeholder="{{ '留空让他自助认领' if row.channel != 'dingtalk' else '钉钉 userid，留空让他自助认领' }}">
-            </div>
-          </div>
-        </div>
+<div class="card">
+  <div class="card-h">
+    <h2>部门列表</h2>
+    <span class="note">{{ rows|length }} 个部门 · 点部门名进配置</span>
+  </div>
 
-        <div class="ro">
-          <div class="subh">连接与授权<span class="tag ro">只读</span></div>
-          <div class="kv">
-            <span class="k">当前生效群</span>
-            <span class="v mono">{{ row.chat_id or '未绑定' }}</span>
-          </div>
-          <div class="kv">
-            <span class="k">群来源</span>
-            <span class="v">{{ row.chat_source or '—' }}</span>
-          </div>
-          <div class="kv">
-            <span class="k">岗位数</span>
-            <span class="v">{{ row.positions|length }} 个</span>
-          </div>
-          <div class="kv">
-            <span class="k">主管授权</span>
-            <span class="v">{{ row.state_label }}{% if row.bound_at %}（{{ row.bound_at }}）{% endif %}</span>
-          </div>
-          {% if row.external_id %}
-          <div class="kv">
-            <span class="k">已绑账号</span>
-            <span class="v mono">…{{ row.external_id[-6:] }}</span>
-          </div>
+  <table class="tbl depttbl">
+    <colgroup>
+      <col style="width:19%">
+      <col style="width:17%">
+      <col style="width:21%">
+      <col style="width:11%">
+      <col style="width:16%">
+      <col style="width:8%">
+      <col style="width:8%">
+    </colgroup>
+    <thead>
+      <tr>
+        <th>部门名称</th>
+        <th>主管姓名</th>
+        <th>联系方式</th>
+        <th>授权状态</th>
+        <th>当前生效群</th>
+        <th class="c">在招岗位</th>
+        <th class="r">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      {# 行索引既给 JS 找抽屉，也给 form= 属性指解绑表单，两处必须同一编号 #}
+      <tr>
+        <td>
+          <a class="deptname" href="?dept={{ row.name|urlencode }}" data-open="{{ loop.index0 }}">{{ row.name }}</a>
+          {% if row.has_draft %}<span class="tag draft" title="有配置台生成的草稿：{{ row.draft_file }}">草稿</span>{% endif %}
+        </td>
+        <td>
+          <span class="supname">{{ row.supervisor.name or '—' }}</span>
+          {% if not row.supervisor.feishu_open_id %}
+          <span class="tag warn" title="没有预置 IM 账号：主管自己在群里说「绑定{{ row.name }}」即可认领">留空待认领</span>
           {% endif %}
-          <div class="kv">
-            <span class="k">在流程里的简历</span>
-            <span class="v">{{ row.in_flight }} 份</span>
-          </div>
-
-          <div class="rotip">换群只能「先解绑 → 让主管在新群里重新绑定」。群号由 IM 事件写入，页面上改不了。</div>
-
-          {% if row.state != 'approved' %}
-          <div class="msg warn tight">主管还没绑定 IM 账号，<b>简历包不会派出</b>。</div>
+        </td>
+        <td>
+          {% if row.supervisor.email %}
+          <div class="mail">{{ row.supervisor.email }}</div>
           {% else %}
-          <button class="btn danger sm" type="submit" form="unbind-{{ loop.index }}"
-                  title="解绑后该主管不再收到简历包">解绑主管</button>
+          <div class="mail muted">不抄送</div>
           {% endif %}
-        </div>
+          {% if not row.supervisor.feishu_open_id %}
+          <div class="tagline">ID 未填</div>
+          {% endif %}
+        </td>
+        <td>
+          <span class="badge {{ badge_state.get(row.state, 'info') }}">{{ short_state.get(row.state, row.state_label) }}</span>
+        </td>
+        <td>
+          {% if row.chat_id %}
+            <span class="mono" title="完整群号：{{ row.chat_id }}">{{ row.chat_id }}</span>
+            {% if row.chat_source != '主管绑定' %}<span class="tag" title="{{ row.chat_source }}">兜底</span>{% endif %}
+          {% else %}
+            <span class="neg">未绑定</span>
+          {% endif %}
+        </td>
+        <td class="c">{{ row.positions|length }} 个</td>
+        <td class="r">
+          <a class="btn sm" href="?dept={{ row.name|urlencode }}" data-open="{{ loop.index0 }}">编辑配置</a>
+          {% if row.state == 'approved' %}
+          <button class="btn sm danger" type="submit" form="unbind-{{ loop.index }}">解绑主管</button>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="7"><div class="empty">配置里没有任何部门。先编辑 <code>config/positions.yaml</code> 加一个部门。</div></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<p class="footnote">
+  公司名「{{ company.name }}」，HR「{{ company.hr_name }}（{{ company.hr_title }}）」，
+  简历收件箱 <code>{{ mailbox.address }}</code>。这几项牵涉邮件签名、回复地址和对外话术，改错一封面试通知就发出去了——
+  要改请直接改 <code>config/positions.yaml</code> 的 <code>company</code> / <code>mailbox</code> 段。
+</p>
+
+{# ---------------- 右侧抽屉：一个部门一个，全部先在 DOM 里，点开只是加个 class ----------------
+   放在表格外面是因为 <tr> 里不能塞 <div>。内容不上服务端切换，避免点一下等一次请求。 #}
+<div class="scrim" data-scrim></div>
+
+{% for row in rows %}
+<div class="drawer" data-drawer="{{ loop.index0 }}" {% if focus == row.name %}data-autoopen{% endif %} aria-hidden="true">
+  <div class="drawer-h">
+    <div class="drawer-title">
+      <b>{{ row.name }} - 配置主管</b>
+      <span class="badge info" data-dirty data-base="info">{{ '草稿生效中' if row.has_draft else '原生配置' }}</span>
+    </div>
+    <button class="x" type="button" data-close aria-label="关闭">×</button>
+  </div>
+
+  <div class="drawer-b">
+    {# 左栏 60%：能改的四个格子 #}
+    <form method="post" action="/admin/org" class="editform">
+      <div class="subh">主管信息<span class="tag">可改</span></div>
+
+      <div class="f">
+        <label>主管姓名 <span class="req">*</span></label>
+        <input type="text" name="sup_name" value="{{ row.supervisor.name }}" placeholder="还没设置" maxlength="64">
+        <div class="hint">用于消息里怎么称呼</div>
       </div>
 
-      <div class="dept-f">
-        {% for p in row.positions %}
-        <span class="chip">{{ p.title }} · {{ p.headcount }} 人</span>
+      <div class="f">
+        <label>称呼</label>
+        <input type="text" name="sup_title" value="{{ row.supervisor.title }}" placeholder="张总" maxlength="32">
+      </div>
+
+      <div class="f">
+        <label>邮箱（简历包抄送）</label>
+        <input type="text" name="sup_email" value="{{ row.supervisor.email }}" placeholder="留空则不抄送">
+      </div>
+
+      <div class="f">
+        <label>
+          {{ '钉钉 userid' if row.channel == 'dingtalk' else '飞书 open_id' }}
+          {% if not row.supervisor.feishu_open_id %}<span class="tag warn">留空待认领</span>{% endif %}
+        </label>
+        <input type="text" class="mono" name="sup_open_id" value="{{ row.supervisor.feishu_open_id }}"
+               placeholder="{{ '钉钉 userid，留空让他自助认领' if row.channel == 'dingtalk' else 'ou_ 开头，留空让他自助认领' }}">
+      </div>
+
+      <div class="idhint">
+        主管 ID 不知道就先留空。留空不影响跑——主管在群里说一句「绑定某某部」就能自己认领，再由 HR 确认。
+        从别的应用抄来的 ID 是废值，填错比留空更麻烦。
+      </div>
+
+      <input type="hidden" name="dept" value="{{ row.name }}">
+      <input type="hidden" name="drawer" value="1">
+
+      <div class="drawer-acts">
+        <button class="btn primary" type="submit">保存草稿</button>
+        {% if row.has_draft %}
+        <button class="btn danger" type="submit" form="draftdel-{{ loop.index }}"
+                onclick="return confirm('撤销草稿，恢复原生配置？\n「{{ row.name }}」会变回 positions.yaml 里写的主管。');">删除草稿</button>
         {% else %}
-        <span class="chip">还没有在招岗位</span>
-        {% endfor %}
+        <button class="btn" type="button" disabled
+                title="这个部门没有配置台生成的草稿，现在用的就是 positions.yaml 里的原生配置">删除草稿</button>
+        {% endif %}
       </div>
-    </div>
-    {% else %}
-    <div class="dept"><div class="empty">配置里没有任何部门。先编辑 <code>config/positions.yaml</code> 加一个部门。</div></div>
-    {% endfor %}
-  </div>
+    </form>
 
-  {% if rows %}
-  <div class="row" style="margin-top:4px">
-    <div style="flex:0 0 auto"><button class="btn primary" type="submit">保存并生效</button></div>
-    <div style="flex:1 1 auto" class="f">
-      <input type="text" name="reason" maxlength="200" placeholder="改动原因（可选，写进变更记录）：比如「技术部主管换人」">
+    {# 右栏 40%：只读 #}
+    <div class="ro rocol">
+      <div class="subh">连接与授权<span class="tag ro">只读</span></div>
+
+      <div class="kv">
+        <span class="k">当前生效群</span>
+        <span class="v mono">{{ row.chat_id or '无' }}</span>
+      </div>
+      <div class="kv">
+        <span class="k">群来源</span>
+        <span class="v">{{ row.chat_source or '未绑定' }}</span>
+      </div>
+      <div class="kv">
+        <span class="k">岗位数</span>
+        <span class="v">{{ row.positions|length }} 个</span>
+      </div>
+      <div class="kv">
+        <span class="k">主管授权</span>
+        <span class="v">{{ row.state_label }}{% if row.bound_at %} ({{ row.bound_at }}){% endif %}</span>
+      </div>
+      <div class="kv">
+        <span class="k">已绑账号</span>
+        <span class="v mono">{{ '…' + row.external_id[-6:] if row.external_id else '无' }}</span>
+      </div>
+      <div class="kv">
+        <span class="k">在流程里的简历</span>
+        <span class="v">{{ row.in_flight }} 份</span>
+      </div>
+
+      <div class="rotip">换群只能「先解绑 → 让主管在新群里重新绑定」。群号由 IM 事件写入，页面上改不了。</div>
+
+      {% if row.state != 'approved' %}
+      <div class="alert">主管还没绑定 IM 账号，<b>简历包不会派出</b>。</div>
+      {% endif %}
     </div>
   </div>
-  {% endif %}
-</form>
+</div>
+{% endfor %}
 
-{# 解绑表单放在主表单外面：HTML 不允许 form 嵌套，按钮用 form 属性指过来即可。
-   服务端还会再要一次 confirm=1——前端确认拦不住脚本。 #}
+{# 解绑 / 删除草稿各自一个表单，放在主表单和抽屉外面：#}
+{# HTML 不允许 form 嵌套，按钮用 form 属性指过来即可。服务端还要再要一次 confirm=1。 #}
 {% for row in rows %}
 {% if row.state == 'approved' %}
 <form method="post" action="/admin/org/unbind" id="unbind-{{ loop.index }}" style="display:none"
       onsubmit="return confirm('解绑「{{ row.name }}」的主管 {{ row.supervisor.name }}？\n解绑后他不再收到简历包，需要重新绑定并等 HR 同意才能恢复。');">
   <input type="hidden" name="dept" value="{{ row.name }}">
   <input type="hidden" name="confirm" value="1">
+  <input type="hidden" name="drawer" value="1">
+</form>
+{% endif %}
+{% if row.has_draft %}
+<form method="post" action="/admin/org/draft/delete" id="draftdel-{{ loop.index }}" style="display:none">
+  <input type="hidden" name="dept" value="{{ row.name }}">
+  <input type="hidden" name="confirm" value="1">
 </form>
 {% endif %}
 {% endfor %}
 
-<div class="card" style="margin-top:20px">
-  <div class="card-h">
-    <h2>公司信息</h2>
-    <span class="note">本页不改</span>
-  </div>
-  <div class="card-p">
-    <div class="check info" style="padding-top:0">
-      <span class="dot"></span>
-      <div class="body">
-        <div class="d">
-          公司名「{{ company.name }}」，HR「{{ company.hr_name }}（{{ company.hr_title }}）」，
-          简历收件箱 <code>{{ mailbox.address }}</code>。
-          这几项牵涉邮件签名、回复地址和对外话术，改错一封面试通知就发出去了——
-          要改请直接改 <code>config/positions.yaml</code> 的 <code>company</code> / <code>mailbox</code> 段。
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
+<script>
+(function () {
+  var scrim = document.querySelector('[data-scrim]');
+  var drawers = Array.prototype.slice.call(document.querySelectorAll('[data-drawer]'));
+  var open = null;
 
-<div class="card">
-  <div class="card-h"><h2>右边那几行是什么</h2><span class="note">都不是配置，改不了</span></div>
-  <div class="card-p">
-    <div class="check info" style="padding:6px 0">
-      <span class="dot"></span>
-      <div class="body">
-        <div class="t">当前生效群</div>
-        <div class="d">主管在 IM 里说「绑定某部门」时，事件把那个群的 chat_id 写进数据库，简历包就发到这个群。
-          没绑定部门群时退回配置里的兜底群——但兜底群不是一个部门真正的群，长期应该让主管自己绑一次。</div>
-      </div>
-    </div>
-    <div class="check info" style="padding:6px 0">
-      <span class="dot"></span>
-      <div class="body">
-        <div class="t">主管授权三态</div>
-        <div class="d">「已同意」= 绑定生效；「待 HR 审批」= 主管申请了但 HR 还没回「同意绑定」；
-          「未绑定」= 什么都没发生，简历包不会派出。</div>
-      </div>
-    </div>
-    <div class="check info" style="padding:6px 0">
-      <span class="dot"></span>
-      <div class="body">
-        <div class="t">在流程里的简历</div>
-        <div class="d">已派发但还没走完（等反馈、等排期、已通知面试）。换主管会真的改到这些人的对接人，
-          所以保存后会单独列出来提醒。</div>
-      </div>
-    </div>
-    <div class="check info" style="padding:6px 0">
-      <span class="dot"></span>
-      <div class="body">
-        <div class="t">四个可编辑格子</div>
-        <div class="d">姓名/称呼只影响称呼；邮箱是简历包副本的抄送地址；open_id 是「预置账号」，
-          知道就填、不知道留空让主管自己认领。</div>
-      </div>
-    </div>
-  </div>
-</div>
+  function byIndex(i) {
+    for (var k = 0; k < drawers.length; k++) {
+      if (drawers[k].getAttribute('data-drawer') === String(i)) return drawers[k];
+    }
+    return null;
+  }
+
+  function show(d) {
+    if (!d) return;
+    if (open && open !== d) open.classList.remove('open');
+    d.classList.add('open');
+    d.setAttribute('aria-hidden', 'false');
+    scrim.classList.add('open');
+    open = d;
+    document.body.classList.add('drawer-open');
+    var first = d.querySelector('input[name="sup_name"]');
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  function hide() {
+    if (!open) return;
+    open.classList.remove('open');
+    open.setAttribute('aria-hidden', 'true');
+    scrim.classList.remove('open');
+    open = null;
+    document.body.classList.remove('drawer-open');
+    if (window.location.search.indexOf('dept=') !== -1) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-open]') : null;
+    if (t) {
+      e.preventDefault();
+      show(byIndex(t.getAttribute('data-open')));
+      return;
+    }
+    if (e.target.closest('[data-close]') || e.target === scrim) {
+      e.preventDefault();
+      hide();
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hide();
+  });
+
+  // 「未保存的修改」：和打开时那一眼的输入值比，有任何一格变了就点亮标签。
+  drawers.forEach(function (d) {
+    var form = d.querySelector('form.editform');
+    var badge = d.querySelector('[data-dirty]');
+    if (!form || !badge) return;
+    var initial = new FormData(form);
+    var base = badge.getAttribute('data-base') || 'info';
+    var baseText = badge.textContent;
+    form.addEventListener('input', function () {
+      var now = new FormData(form);
+      var dirty = false;
+      now.forEach(function (v, k) {
+        if (String(initial.get(k) || '') !== String(v || '')) dirty = true;
+      });
+      badge.textContent = dirty ? '未保存的修改' : baseText;
+      badge.className = 'badge ' + (dirty ? 'warn' : base);
+    });
+  });
+
+  // 保存 / 解绑 / 删草稿之后重定向回来，抽屉要停在原地
+  for (var i = 0; i < drawers.length; i++) {
+    if (drawers[i].hasAttribute('data-autoopen')) show(drawers[i]);
+  }
+})();
+</script>
 {% endblock %}

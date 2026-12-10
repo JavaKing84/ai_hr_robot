@@ -282,13 +282,19 @@ async def container(settings: Settings) -> AsyncIterator[Container]:
     await truncate_all_tables(container.engine)
     await init_models(container.engine)
     async with container.session_factory() as session:
-        await PositionRepository(session).sync_from_config(settings.load_company_config())
+        stats = await PositionRepository(session).sync_from_config(settings.load_company_config())
         await session.commit()
         # 夹具自检：岗位没同步进来时，业务会输出「没有在招职位（配置为空）」，
         # 那个报错指向业务配置，会让人查错方向；这里提前失败并说清是夹具问题。
         if not await PositionRepository(session).list_active():
+            from sqlalchemy import text as _text
+
+            n_total = await session.scalar(_text("select count(*) from positions"))
+            n_active = await session.scalar(_text("select count(*) from positions where active"))
             pytest.fail(
                 "测试夹具异常：岗位配置同步后岗位表仍为空。\n"
+                f"  sync 统计：{stats}\n"
+                f"  原生 SQL 计数：total={n_total} active={n_active}\n"
                 f"  配置：{settings.config_path}\n"
                 f"  库：{settings.database_url}\n"
                 "通常是 positions.test.yaml 解析为空，或数据库连接指向了别的库。"

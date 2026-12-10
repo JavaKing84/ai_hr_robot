@@ -193,10 +193,15 @@ async def _org_rows(
         fallback_chat_id=settings.default_chat_id,
         channel=settings.im_channel,
     )
+    # 草稿清单：页面上「这条现在吃的是草稿还是 positions.yaml」必须能看出来，
+    # 否则「删草稿」按钮就没有判断依据。
+    draft_dir = config_admin.default_draft_dir(settings.config_path)
+    drafts = config_admin.read_department_drafts(draft_dir)
     rows: list[dict[str, object]] = []
     for department in container.company_config.departments:
         supervisor = department.supervisor
         info = status.get(department.name)
+        draft_path = drafts.get(department.name)
         rows.append(
             {
                 "name": department.name,
@@ -216,9 +221,13 @@ async def _org_rows(
                 "state": info.state if info else org_admin.STATE_UNBOUND,
                 "state_label": info.state_label if info else "未知",
                 "bound_at": info.bound_at if info else "",
-                "channel": info.channel if info else "",
+                # 绑定时记的是「实际渠道」，没绑定就退回当前主平台——否则一个
+                # 没绑的钉钉部门会显示成「飞书 open_id」，让人往错的地方填。
+                "channel": (info.channel if info and info.channel else settings.im_channel),
                 "external_id": info.external_id if info else "",
                 "in_flight": info.in_flight if info else 0,
+                "has_draft": draft_path is not None,
+                "draft_file": draft_path.name if draft_path else "",
             }
         )
     return rows, ""
@@ -276,11 +285,15 @@ async def _last_org_note(services: Services) -> list[str]:
     return [item for item in detail.split("；") if item.strip()]
 
 
+@router.get("/admin/departments", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/admin/org", response_class=HTMLResponse, include_in_schema=False)
 async def org_page(
     request: Request,
     saved: str = "",
     unbound: str = "",
+    restored: str = "",
+    dept: str = "",
+    error: str = "",
     settings: Settings = Depends(get_settings_dep),
     services: Services = Depends(get_services),
 ) -> Response:
@@ -296,17 +309,22 @@ async def org_page(
         "org.html",
         page="org",
         rows=rows,
+        # 抽屉里要显示哪一个：保存/解绑/删草稿之后重定向回来时带着部门名，
+        # 让抽屉停在那儿，而不是让人再点一次。
+        focus=dept if any(row["name"] == dept for row in rows) else "",
         company=container.company_config.company,
         mailbox=container.company_config.mailbox,
         config_error=container.config_error or warn,
         saved=saved == "1",
         unbound=unbound == "1",
+        restored=restored == "1",
         impact=await _last_org_note(services),
         status=await _status_strip(container),
-        error="",
+        error=error,
     )
 
 
+@router.post("/admin/departments", response_class=HTMLResponse, include_in_schema=False)
 @router.post("/admin/org", response_class=HTMLResponse, include_in_schema=False)
 async def org_save(
     request: Request,
@@ -326,19 +344,25 @@ async def org_save(
     sup_titles = form.getlist("sup_title")
     sup_emails = form.getlist("sup_email")
     sup_open_ids = form.getlist("sup_open_id")
+    # 抽屉里的表单会带上抽屉标记：保存完要把人送回同一个抽屉，而不是关掉就走。
+    from_drawer = str(form.get("drawer") or "") == "1"
+    back = "/admin/departments" if request.url.path.endswith("/departments") else "/admin/org"
 
     async def _fail(message: str) -> HTMLResponse:
         rows, warn = await _org_rows(services, container, settings)
+        focus = str(names[0]).strip() if names else ""
         return _render(
             request,
             "org.html",
             page="org",
             rows=rows,
+            focus=focus if any(row["name"] == focus for row in rows) else "",
             company=container.company_config.company,
             mailbox=container.company_config.mailbox,
             config_error=container.config_error or warn,
             saved=False,
             unbound=False,
+            restored=False,
             impact=[],
             status=await _status_strip(container),
             error=message,
@@ -411,9 +435,15 @@ async def org_save(
         "admin.org_saved",
         extra={"departments": len(entries), "files": len(written), **{k: int(v) for k, v in stats.items()}},
     )
-    return RedirectResponse("/admin/org?saved=1", status_code=303)
+    if from_drawer and len(entries) == 1:
+        from urllib.parse import quote
+
+        only = next(iter(entries))
+        return RedirectResponse(f"{back}?saved=1&dept={quote(only)}", status_code=303)
+    return RedirectResponse(f"{back}?saved=1", status_code=303)
 
 
+@router.post("/admin/departments/unbind", response_class=HTMLResponse, include_in_schema=False)
 @router.post("/admin/org/unbind", response_class=HTMLResponse, include_in_schema=False)
 async def org_unbind(
     request: Request,
@@ -453,7 +483,72 @@ async def org_unbind(
         detail=f"已解绑「{department}」的主管 {detail}；需要他在 IM 里重新绑定",
     )
     logger.info("admin.org_unbound", extra={"department": department})
+    if str(form.get("drawer") or "") == "1":
+        from urllib.parse import quote
+
+        return RedirectResponse(f"/admin/org?unbound=1&dept={quote(department)}", status_code=303)
     return RedirectResponse("/admin/org?unbound=1", status_code=303)
+
+
+@router.post("/admin/departments/draft/delete", response_class=HTMLResponse, include_in_schema=False)
+@router.post("/admin/org/draft/delete", response_class=HTMLResponse, include_in_schema=False)
+async def org_draft_delete(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+    services: Services = Depends(get_services),
+) -> Response:
+    """删掉一个部门的草稿 = 恢复成 ``positions.yaml`` 里的原生配置。
+
+    同样要 ``confirm=1``。删之前 ``config_admin.delete_department_draft`` 会把
+    草稿拷一份进 ``var/backup/``，删错了还能捞回来。
+    """
+    if not auth.is_configured(settings):
+        return _render(request, "setup_required.html", page="login")
+    if not _logged_in(request, settings):
+        return RedirectResponse("/admin/login", status_code=303)
+
+    form = await request.form()
+    department = str(form.get("dept") or "").strip()
+    container = get_container()
+    known = [d.name for d in container.company_config.departments]
+    if department not in known:
+        return _redirect_with_error(request, "org", f"部门「{department}」不存在，刷新后重试")
+    if str(form.get("confirm") or "") != "1":
+        return _redirect_with_error(request, "org", "删除草稿需要二次确认：再点一次「删除草稿」并确认")
+
+    from urllib.parse import quote
+
+    try:
+        removed = config_admin.delete_department_draft(
+            department, draft_dir=config_admin.default_draft_dir(settings.config_path)
+        )
+    except ConfigError as exc:
+        return _redirect_with_error(request, "org", str(exc))
+    if removed is None:
+        return _redirect_with_error(
+            request,
+            "org",
+            f"「{department}」没有配置台生成的草稿，现在用的就是 positions.yaml 里的原生配置",
+        )
+
+    try:
+        await services.orchestrator.sync_config()
+    except Exception as exc:  # noqa: BLE001 - 草稿已删，得让人知道没重新加载
+        logger.error("admin.org_draft_sync_failed", extra={"error": str(exc)})
+        return _redirect_with_error(
+            request, "org", f"草稿文件已删除（{removed.name}），但重新加载配置失败：{exc}"
+        )
+
+    await config_service.write_audit(
+        services.session,
+        section="org",
+        action="draft_delete",
+        keys=[department],
+        reason=str(form.get("reason") or "").strip() or "在配置台删除部门草稿",
+        detail=f"已删除「{department}」的草稿 {removed.name}，恢复成 positions.yaml 里的主管",
+    )
+    logger.info("admin.org_draft_deleted", extra={"department": department, "file": removed.name})
+    return RedirectResponse(f"/admin/org?restored=1&dept={quote(department)}", status_code=303)
 
 
 # --------------------------------------------------------------------------- #
