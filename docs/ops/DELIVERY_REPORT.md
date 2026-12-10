@@ -1,7 +1,8 @@
 # 交付报告（AI-HR 招聘协调系统）
 
 > 生成时间：2026-12-11  
-> 代码基线：`33fff92b0715edad7dfbb0ff8c410c8c8de5c26a`（develop）  
+> 代码基线：`33fff92b0715edad7dfbb0ff8c410c8c8de5c26a`  
+> 交付 HEAD（含报告/脱敏）：`8c405a44d3fc3149099549c0fd4ced29a811864b`  
 > 项目路径：`/home/user/Dev/Projects/pyproject/hr_ai_robot`
 
 ## 1. 结论
@@ -108,20 +109,23 @@
 | ID | 状态 | 证据 |
 |---|---|---|
 | REL-01 提交干净 | PASS | 见 `git status` 与提交记录 |
-| REL-02 Gitee ncepu | PASS | `33fff92` 已快进推送；`ls-remote` 一致 |
-| REL-03 Gitee ma | PASS | `33fff92` 已快进推送；`ls-remote` 一致 |
+| REL-02 Gitee ncepu | PASS | `8c405a4` 已快进推送；`ls-remote` 一致 |
+| REL-03 Gitee ma | PASS | `8c405a4` 已快进推送；`ls-remote` 一致 |
 | REL-04 GitHub 镜像 | BLOCKED | 两个 Gitee 仓库的公开页面/API 均未暴露镜像地址；需管理员在 Gitee「管理 → 仓库镜像管理」确认 |
 | REL-05 交付报告 | PASS | 本文件 |
 
 ## 4. 两处 Gitee 推送核验
 
 ```text
-local HEAD: 33fff92b0715edad7dfbb0ff8c410c8c8de5c26a
-ncepu-bj/hr-ai-robot develop: 33fff92b0715edad7dfbb0ff8c410c8c8de5c26a
-ma-lichen/ai_hr_robot develop: 33fff92b0715edad7dfbb0ff8c410c8c8de5c26a
+local HEAD: 8c405a44d3fc3149099549c0fd4ced29a811864b
+ncepu-bj/hr-ai-robot develop: 8c405a44d3fc3149099549c0fd4ced29a811864b
+ma-lichen/ai_hr_robot develop: 8c405a44d3fc3149099549c0fd4ced29a811864b
+tag v1.0.0-delivery: 36e726f…（两处一致）
 ```
 
-均为 fast-forward，未使用 force push，未覆盖远端历史。
+代码提交 `33fff92` + 报告/脱敏提交 `cb78278`、`8c405a4` 均 fast-forward 推送；
+未使用 force push，未覆盖远端历史。报告提交本身会再前进一个 docs commit，
+最终 `develop` SHA 以最后一次 `git ls-remote` 为准。
 
 ## 5. 外部阻塞与后续操作
 
