@@ -1558,7 +1558,22 @@ class NotificationService:
         2. HR 的 open_id → ``FEISHU_HR_CHAT_ID``（HR 协调群）；
         3. 该 open_id 对应主管的 ``bound_chat_id``（部门群）；
         4. 都没有 → 保留原有 ``push_text`` 行为（群模式全局群 / 私聊模式个人）。
+
+        2026-12-10 追加：目标标识是邮箱地址时走邮件，不去调飞书私聊。
         """
+        target = (open_id or "").strip()
+        if "@" in target:
+            # 邮件渠道没有 open_id：主管在邮箱里说「绑定技术部」，回执要回到他的邮箱。
+            # 拿一个邮箱地址去调飞书私聊只会得到「用户不存在」，看上去像功能坏了。
+            # 只认「含 @」：飞书 open_id 是 ou_ 开头、钉钉 userId 是纯数字，都不会含 @。
+            subject = (
+                "【部门绑定】处理结果"
+                if kind.startswith(("bind", "unbind"))
+                else "【面试安排】处理结果"
+            )
+            return await self.notify_supervisor_by_email(
+                target, text, subject=subject, kind=kind, position_id=position_id
+            )
         target_chat = (chat_id or "").strip()
         hr_open_id = self.settings.hr_im_user_id
         # 切到钉钉后，存量主管可能还只有飞书 open_id 投影。直接拿它调钉钉接口

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}还没启用{% endblock %}
+{% block shell %}
+<div class="login">
+  <div class="mark">
+    <div class="logo">hr</div>
+    <div>
+      <h1>配置台还没启用</h1>
+      <div class="hint" style="margin:0">缺少管理员口令</div>
+    </div>
+  </div>
+  <div class="msg err">系统里一个管理员口令都没配置，为了安全，配置台拒绝打开。</div>
+  <p style="font-size:13px;margin:0 0 8px">打开项目根目录的 <code>.env</code>，加一行（等号后面换成你自己的随机字符串）：</p>
+  <p style="margin:0 0 14px"><code>ADMIN_PASSWORD=你的口令</code></p>
+  <p class="tip" style="margin:0">
+    生成口令的办法：在项目目录执行<br>
+    <code>.venv\Scripts\python.exe -c "import secrets;print(secrets.token_urlsafe(18))"</code><br>
+    改完保存，重启一次服务，再刷新本页。
+  </p>
+</div>
+{% endblock %}

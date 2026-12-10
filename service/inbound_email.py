@@ -53,6 +53,27 @@ logger = get_logger(__name__)
 _RESUME_SUFFIXES = RESUME_ATTACHMENT_SUFFIXES
 _RESUME_HINTS = ("简历", "应聘", "求职", "教育背景", "工作经历", "项目经验")
 
+#: 「绑定 / 解绑部门」指令的粗筛。真正的判定在 ``service/feedback.py``：
+#: 认不出部门、或者不是绑定句式，那边会返回 None，调用方继续走原分流。
+_BINDING_COMMAND_RE = re.compile(r"(绑定|解绑)", re.IGNORECASE)
+#: 指令邮件的正文长度上限。超过这个长度基本可以断定是正经内容（转发了一份简历、
+#: 或者个人陈述里顺口提了一句「绑定」），不该被当成一条指令去处理。
+_BINDING_COMMAND_MAX_CHARS = 400
+
+
+def _looks_like_binding_command(email: InboundEmail) -> bool:
+    """这封邮件像不像「绑定/解绑某个部门」的指令。
+
+    只做粗筛，不做判定：邮件正文里出现「绑定」两个字的可能是一句感谢
+    （「我已经绑好了」），也可能是候选人写的个人陈述。把这种邮件交给
+    ``feedback`` 试一次没有副作用——那边有 ``_BIND_HINT_RE`` 和部门名匹配，
+    认不出来就返回 None，调用方接着往下走，一封邮件都不会被吞掉。
+    """
+    text = (email.body_text or "").strip()
+    if not text or len(text) > _BINDING_COMMAND_MAX_CHARS:
+        return False
+    return bool(_BINDING_COMMAND_RE.search(text))
+
 
 @dataclass
 class InboundOutcome:
@@ -193,6 +214,40 @@ class InboundEmailService:
                 handled=result.handled,
                 detail={"action": result.action, **result.detail},
             )
+
+        # 2026-12-10：邮件渠道的「主管自助认领部门」入口。
+        # 飞书/钉钉里任何人 @机器人都能进 feedback；邮件不一样——没在配置里登记过的
+        # 发件人会落到最后的 unmatched 分支被静默丢弃。而「主管自己说一句就绑上」
+        # 正是这套设计的关键（见 feedback._try_bind_supervisor：不靠人工抄 id）。
+        # 所以这里把「正文像绑定/解绑指令」的陌生邮件先交给 feedback 试一次：
+        # 处理了就返回，没处理（handled=False）就继续走原分流。
+        if (
+            match.role == "unknown"
+            and not resume_attached
+            and _looks_like_binding_command(email)
+        ):
+            inbound = InboundMessage(
+                channel="email",
+                sender_id=email.from_address,
+                sender_name=email.from_name,
+                text=email.body_text,
+                thread_id=email.in_reply_to or email.message_id,
+                message_id=email.message_id,
+                kind="email",
+                received_at=email.received_at,
+                subject=email.subject,
+                in_reply_to=email.in_reply_to,
+                references=email.references,
+                to_addresses=email.to_addresses,
+                raw_event={"reason": match.reason, "binding_probe": True},
+            )
+            result = await self.feedback.handle(inbound)
+            if result.handled:
+                return InboundOutcome(
+                    kind="supervisor_binding",
+                    handled=True,
+                    detail={"action": result.action, **result.detail},
+                )
 
         if _is_resume_email(email):
             outcomes = await self.ingestion.ingest_email(email, cycle_id=cycle_id)

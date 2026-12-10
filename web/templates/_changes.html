@@ -1,0 +1,39 @@
+{# 最近若干次变更：只读列表，数据来自 config_audits。
+   只记键名不记值——.env 里大半是密钥，审计里存值等于把密钥抄进数据库。 #}
+{% if audits %}
+<div class="card" style="margin-top:18px">
+  <div class="card-h">
+    <h2>最近 {{ audits|length }} 次变更</h2>
+    <span class="note">只记改了哪几项，不记值</span>
+  </div>
+  <div class="card-b">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:88px">时间</th>
+          <th style="width:96px">分区</th>
+          <th style="width:70px">动作</th>
+          <th>改了哪几项</th>
+          <th>原因</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in audits %}
+        <tr>
+          <td class="mono">{{ row.when }}</td>
+          <td>{{ row.section }}</td>
+          <td>
+            {% if row.action == 'undo' %}<span class="badge warn">撤销</span>
+            {% elif row.action == 'unbind' %}<span class="badge fail">解绑</span>
+            {% elif row.result != 'ok' %}<span class="badge fail">失败</span>
+            {% else %}<span class="badge ok">保存</span>{% endif %}
+          </td>
+          <td class="mono" title="{{ row.detail }}">{{ row.keys }}</td>
+          <td>{{ row.reason or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}

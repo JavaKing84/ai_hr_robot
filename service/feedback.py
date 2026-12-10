@@ -117,13 +117,39 @@ _NOT_A_PERSON_WORDS = (
 )
 
 
+#: 支持「主管自助认领部门」的渠道。
+#: 邮件是 2026-12-10 加入的：只用邮件、没有 IM 的公司，主管只能靠邮件说一句
+#: 「绑定技术部」。下游（申请留痕、HR 确认、按渠道落 supervisor_bindings、
+#: 解绑）本来就都按 ``inbound.channel`` 走，多一个渠道不需要改别处。
+_BINDING_CHANNELS = (Channel.FEISHU, Channel.DINGTALK, Channel.EMAIL)
+
+
+def _same_actor(expected: str, inbound: InboundMessage) -> bool:
+    """判断这条消息是不是 ``expected`` 这个人发的。
+
+    邮件渠道按小写比对：邮箱地址大小写由发信客户端决定，同一个人在 Outlook
+    和网页邮箱里可能写成 ``Wang.Jing@corp.com`` 和 ``wang.jing@corp.com``，
+    严格比对会把 HR 本人判成「不是 HR 本人」，审批、解绑全部走不通。
+    """
+    if not expected:
+        return False
+    actual = (inbound.sender_id or "").strip()
+    if inbound.channel == Channel.EMAIL:
+        return expected.strip().lower() == actual.lower()
+    return expected == actual
+
+
 def _im_label(channel: str) -> str:
-    """面向用户的渠道称呼：钉钉 / 飞书。
+    """面向用户的渠道称呼：钉钉 / 飞书 / 邮件。
 
     绑定类文案原来写死「飞书账号」，切到钉钉后主管会看到「绑定飞书账号」，
     以为自己还要再装一个飞书。文案跟着入站渠道走即可，逻辑不变。
     """
-    return "钉钉" if channel == Channel.DINGTALK else "飞书"
+    if channel == Channel.DINGTALK:
+        return "钉钉"
+    if channel == Channel.EMAIL:
+        return "邮件"
+    return "飞书"
 
 
 def _match_department(text: str, departments: list[str]) -> str | None:
@@ -272,7 +298,7 @@ class FeedbackService:
         # HR 本人不一定登记在 supervisors 表里（表里通常只有部门主管）：
         # 只要 FEISHU_OPEN_ID 对得上 HR 配置，就借用任一有职位的主管身份，
         # 这样 HR 在群里问「现在有哪些候选人」也能被正常回答。
-        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
+        if supervisor is None and _same_actor(self._hr_user_id(inbound), inbound):
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 第一步：是不是在认领身份（「绑定技术部」）。
@@ -564,7 +590,13 @@ class FeedbackService:
         return self.settings.hr_im_user_id or supervisor.effective_open_id
 
     def _hr_user_id(self, inbound: InboundMessage) -> str:
-        """按当前入站渠道取 HR 的外部账号：飞书 open_id / 钉钉 userId。"""
+        """按当前入站渠道取 HR 的外部账号：飞书 open_id / 钉钉 userId / 邮箱地址。
+
+        邮件渠道取 ``HR_MAILBOX`` 而不是 ``HR_FEISHU_OPEN_ID``：后者是 ``ou_`` 开头的
+        应用内标识，永远不可能等于一个邮件发件人地址，拿出来比对只会得到「不是 HR」。
+        """
+        if inbound.channel == Channel.EMAIL:
+            return (self.settings.hr_mailbox or "").strip().lower()
         return self.settings.hr_im_user_id
 
     async def _reply_to_source(
@@ -917,7 +949,7 @@ class FeedbackService:
     async def handle_image(self, inbound: InboundMessage, image: bytes) -> FeedbackOutcome:
         """飞书发来一张图（JD 截图）的入口：认人 → 落消息 → 走招聘需求解析。"""
         supervisor = await self._resolve_supervisor(inbound)
-        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
+        if supervisor is None and _same_actor(self._hr_user_id(inbound), inbound):
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 发图的人同样需要一句解释（他可能是在发 JD），走同一个冷却逻辑
@@ -1000,7 +1032,7 @@ class FeedbackService:
         同条消息里点到刚入库的人时，只回「已入库，下一轮派发后可约」。
         """
         supervisor = await self._resolve_supervisor(inbound)
-        if supervisor is None and self._hr_user_id(inbound) == inbound.sender_id:
+        if supervisor is None and _same_actor(self._hr_user_id(inbound), inbound):
             supervisor = await self._any_supervisor()
         if supervisor is None:
             # 发文件的人同样需要一句解释（他可能以为机器人会自动收简历）
@@ -1206,7 +1238,7 @@ class FeedbackService:
         hr_open_id = self._hr_user_id(inbound)
         draft.applicant_open_id = inbound.sender_id or ""
         draft.chat_id = inbound.thread_id or ""
-        draft.applicant_is_hr = bool(hr_open_id and inbound.sender_id == hr_open_id)
+        draft.applicant_is_hr = bool(hr_open_id and _same_actor(hr_open_id, inbound))
         try:
             path = intake.stage(draft)
         except OSError as exc:
@@ -1268,7 +1300,7 @@ class FeedbackService:
             return None  # 没有部门草稿，不抢别的「确认」
 
         hr_open_id = self._hr_user_id(inbound)
-        if not hr_open_id or inbound.sender_id != hr_open_id:
+        if not hr_open_id or not _same_actor(hr_open_id, inbound):
             reply = "只有 HR 可以确认新增部门。"
             await self.notification.notify_supervisor(
                 inbound.sender_id, reply, chat_id=inbound.thread_id, kind="department_decision_forbidden"
@@ -2218,7 +2250,7 @@ class FeedbackService:
         自说自话完成。没配 HR 飞书号时，``_try_bind_supervisor`` 会退回「绑定即生效」，
         本方法也就没有待处理申请。
         """
-        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
+        if inbound.channel not in _BINDING_CHANNELS:
             return None
         text = (inbound.text or "").strip()
         if not text:
@@ -2233,7 +2265,7 @@ class FeedbackService:
             return None
 
         hr_open_id = self._hr_user_id(inbound)
-        if not hr_open_id or inbound.sender_id != hr_open_id:
+        if not hr_open_id or not _same_actor(hr_open_id, inbound):
             notice = "绑定申请只能由 HR 本人确认或拒绝。"
             await self.notification.notify_supervisor(
                 inbound.sender_id, notice, kind="bind_decision_denied"
@@ -2414,7 +2446,7 @@ class FeedbackService:
         # 钉钉里 @机器人 说「绑定技术部」会毫无反应。下游整条链路（申请留痕、
         # HR 确认、按渠道落 supervisor_bindings、解绑）本来就都支持钉钉，
         # 只差这个入口；放行后两个平台的绑定行为一致。
-        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
+        if inbound.channel not in _BINDING_CHANNELS:
             return None
         text = (inbound.text or "").strip()
         if not text or not _BIND_HINT_RE.search(text):
@@ -2430,6 +2462,13 @@ class FeedbackService:
             # 已登记的主管说了「绑定」但没说部门：不用回话，交回正常流程
             return None
         if target is None:
+            # 邮件渠道不追着回澄清信。邮件的发件人地址可以伪造，收件人可能是任何
+            # 陌生人（包括招聘平台的自动通知地址）；对「没认出部门」的邮件回信，
+            # 等于把机器人变成一个「正文带绑定字样就回一封」的自动应答器，碰上
+            # 对方邮箱的自动回复还会来回循环。他没写清部门就当他没发过，
+            # 真要用的人会再发一封写明部门全名的邮件。
+            if inbound.channel == Channel.EMAIL:
+                return None
             # 提示里只列「还能绑的」：把已经有人认领的部门列出来，会让人以为还能抢。
             free = await self._unbound_departments()
             if free:
@@ -2629,7 +2668,7 @@ class FeedbackService:
         权限：只认 ``HR_FEISHU_OPEN_ID`` 本人。绑错部门等于把简历发给了错误的人，
         解绑必须是 HR 的动作，不能谁在群里说一句就把别人的号摘掉。
         """
-        if inbound.channel not in (Channel.FEISHU, Channel.DINGTALK):
+        if inbound.channel not in _BINDING_CHANNELS:
             return None
         text = (inbound.text or "").strip()
         if not text or not _UNBIND_HINT_RE.search(text):
@@ -2651,7 +2690,7 @@ class FeedbackService:
             return FeedbackOutcome(handled=True, action="unbind_help", reply_text=notice)
 
         hr_open_id = self._hr_user_id(inbound)
-        if not hr_open_id or inbound.sender_id != hr_open_id:
+        if not hr_open_id or not _same_actor(hr_open_id, inbound):
             notice = (
                 f"解绑只能由 HR 操作。现在说的是「{target}」，"
                 "请 HR 本人在群里回一句同样的命令。"

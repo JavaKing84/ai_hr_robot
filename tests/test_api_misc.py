@@ -53,12 +53,23 @@ async def test_ingest_rejects_tiny_text(client) -> None:
 
 
 def test_repository_has_no_frontend_files() -> None:
-    """仓库里不出现前端文件：本产品的界面是飞书对话与邮件。
+    """仓库里不出现前端源码：业务界面是飞书对话与邮件。
 
     ``output/`` 是文档生成流水线的产物目录（HTML→DOCX 的中间件），
-    不是前端源码；把它排除在外，避免「生成了一份文档」被判成「长出了前端」。
+    不是前端源码；``web/templates/`` 是配置台的 Jinja2 服务端模板
+    （2026-12-10 新增，配 ``ADMIN_PASSWORD`` 才打得开），由服务端直接渲染，
+    不含任何 JS 框架、不需要构建步骤——它和「前端工程」是两件事，
+    对应的鉴权与渲染有 ``tests/test_admin_web.py`` 专门覆盖。
     """
-    ignored_parts = {".venv", "var", ".git", "__pycache__", ".pytest_cache", "output"}
+    ignored_parts = {
+        ".venv",
+        "var",
+        ".git",
+        "__pycache__",
+        ".pytest_cache",
+        "output",
+        "templates",
+    }
     offenders: list[Path] = []
     for path in BASE_DIR.rglob("*"):
         if any(part in ignored_parts for part in path.parts):

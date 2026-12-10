@@ -41,6 +41,27 @@ _ENV_FILES = tuple(
     if path.exists()
 ) or (str(BASE_DIR / ".env"),)
 
+#: 这些写法都算「关」。缺字段（老配置）默认**开**——升级不该让模型悄悄消失。
+_FALSE_TEXT = {"0", "false", "no", "off", "n"}
+
+
+def _provider_enabled(item: dict[str, object]) -> bool:
+    return str(item.get("enabled", "")).strip().lower() not in _FALSE_TEXT
+
+
+def _provider_priority(item: dict[str, object], index: int) -> float:
+    """优先级：数字小的先试；没填或写坏就按数组下标。
+
+    写坏（``priority: "高"``）不报错而是回落到下标：模型链断掉比"顺序不理想"
+    严重得多，配置台保存时已经把非法值挡住了。
+    """
+    raw = item.get("priority")
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return float(index + 1)
+    return value if value > 0 else float(index + 1)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -71,6 +92,16 @@ class Settings(BaseSettings):
     #: 运维接口令牌。配置后 /api/v1/* 必须带 X-API-Token 或 Authorization: Bearer。
     #: 留空 = 不拦截（仅本机开发可以这样），启动日志与 /health 会显示 auth=disabled。
     api_token: str = ""
+
+    # ---------- 配置台（Web）登录 ----------
+    #: 配置台登录口令。**留空则配置台直接拒绝打开**——这里刻意不继承 api_token 的
+    #: 「留空就放行」习惯：一个能改邮件密码和模型 Key 的页面，宁可打不开，也不能裸奔。
+    #: 登录成功后发一个 24 小时有效的签名 cookie；改口令 = 所有已登录浏览器立刻失效。
+    admin_password: str = ""
+    #: 配置台首次进入用的网址口令；留空则等同于 admin_password。
+    #: 单独设它的意义：登录口令可以只让人在网页里输，链接里的口令可以另外发，
+    #: 方便「先发个链接给对方」，事后换掉网址口令而不影响已登录的人。
+    admin_entry_token: str = ""
 
     # 路径
     config_path: Path = CONFIG_DIR / "positions.yaml"
@@ -267,6 +298,11 @@ class Settings(BaseSettings):
           OpenAI 兼容的 ``/v1`` 接口，litellm 用 ``openai/`` 前缀 + api_base 即可路由）；
         - 解析失败不抛异常、只返回空列表——配置写坏时静默退回规则抽取，绝不让
           整轮任务因为一个 JSON 写错而崩掉。
+
+        2026-12-10：支持 ``enabled`` / ``priority`` 两个字段（配置台的「停用」和
+        「优先级」）。**这两个字段必须在这里过滤/排序，否则页面上那个开关就是装饰品**：
+        旧实现只按数组顺序遍历，停用的供应商照样会被调用。
+        旧数据没有这两个字段时按原下标排序、视为启用，升级不需要改 ``.env``。
         """
         import json
 
@@ -280,10 +316,12 @@ class Settings(BaseSettings):
         if not isinstance(items, list):
             return []
 
-        chain: list[dict[str, str]] = []
+        rows: list[tuple[float, int, dict[str, str]]] = []
         seen: set[tuple[str, str]] = set()
-        for item in items:
+        for index, item in enumerate(items):
             if not isinstance(item, dict):
+                continue
+            if not _provider_enabled(item):
                 continue
             model = str(item.get("model") or "").strip()
             if not model:
@@ -310,8 +348,11 @@ class Settings(BaseSettings):
             # 配 "disable_thinking": true 可让 HTTP 直连路径关掉思考。
             if str(item.get("disable_thinking") or "").strip().lower() in {"1", "true", "yes", "on"}:
                 entry["disable_thinking"] = "true"
-            chain.append(entry)
-        return chain
+            rows.append((_provider_priority(item, index), index, entry))
+
+        # 稳定排序：优先级相同就按用户排的先后，不因为一次保存把顺序搅乱
+        rows.sort(key=lambda row: (row[0], row[1]))
+        return [row[2] for row in rows]
 
     @property
     def llm_fallback_model_list(self) -> list[str]:
@@ -483,15 +524,23 @@ class Settings(BaseSettings):
 
 
 def _merge_draft_departments(config: CompanyConfig, draft_dir: Path) -> None:
-    """把 ``departments.d`` 下的部门草稿并入配置；同名的以主配置为准。
+    """把 ``departments.d`` 下的部门草稿并入配置。
 
-    与岗位草稿不同，部门草稿**不覆盖**已存在的部门：删除/改名一个部门会影响
-    历史候选人的归属，风险远大于加一个部门。要改主配置里的部门，仍然手改
-    ``positions.yaml``；这里只负责「新增」。
+    两类情况分开处理，因为风险完全不同：
+
+    - **部门已存在**：只替换它的 ``supervisor``（姓名、称呼、邮箱、预置 open_id）。
+      岗位列表、部门名、历史候选人的归属**一个字都不动**。删/改一个部门会影响
+      历史数据，所以仍然不允许通过草稿做——那是手改 ``positions.yaml`` 的事。
+    - **部门不存在**：整份追加。这是「新增部门」的通道。
+
+    为什么需要「覆盖主管」这一条：2026-12 加配置台时，IT 主管在网页上把技术部
+    主管从张三换成李四，页面提示保存成功、服务重启后还是张三。原因是这里原来
+    ``if department.name in existing: continue`` —— 顺应老逻辑的后果是「保存成功
+    但不生效」，这是最难查的一类失败。
     """
     if not draft_dir.is_dir():
         return
-    existing = {department.name for department in config.departments}
+    by_name = {department.name: department for department in config.departments}
     for path in sorted(draft_dir.glob("*.yaml")):
         try:
             payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -499,10 +548,17 @@ def _merge_draft_departments(config: CompanyConfig, draft_dir: Path) -> None:
         except Exception:  # noqa: BLE001 - 单个文件坏掉不影响主配置加载
             logger.warning("config.draft_department_invalid", extra={"path": str(path)})
             continue
-        if department.name in existing:
+        existing = by_name.get(department.name)
+        if existing is not None:
+            if "supervisor" in payload:
+                existing.supervisor = department.supervisor
+                logger.info(
+                    "config.draft_supervisor_applied",
+                    extra={"path": str(path), "department": department.name},
+                )
             continue
         config.departments.append(department)
-        existing.add(department.name)
+        by_name[department.name] = department
 
 
 def _merge_draft_positions(config: CompanyConfig, draft_dir: Path) -> None:

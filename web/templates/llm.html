@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% block title %}大模型{% endblock %}
+
+{% block page_title %}大模型{% endblock %}
+{% block page_desc %}
+  按顺序调用，前一个失败自动换下一个。Key 只显示掩码，留空表示不修改。
+{% endblock %}
+{% block page_actions %}
+  {% if items %}
+  <button class="btn primary" type="submit" form="llm-form">
+    <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>保存
+  </button>
+  {% endif %}
+{% endblock %}
+
+{% block body %}
+{% if saved %}<div class="msg ok">已保存。新配置已经生效，不用重启服务。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+<form method="post" action="/admin/llm" id="llm-form">
+  <div class="card">
+    <div class="card-h"><h2>调用策略</h2></div>
+    <div class="card-p">
+      <div class="f" style="max-width:320px">
+        <label for="llm_mode">模型模式</label>
+        <select id="llm_mode" name="llm_mode">
+          {% for value, text in modes.items() %}
+          <option value="{{ value }}" {{ 'selected' if settings.llm_mode == value else '' }}>{{ text }}</option>
+          {% endfor %}
+        </select>
+        <div class="hint">不确定就选 auto：配了 Key 就用模型，没配或调不通就退回关键词规则，不会把一轮任务搞崩。</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h">
+      <h2>供应商</h2>
+      <span class="note">顺序即降级顺序，从上往下试</span>
+      <div class="right"><button type="button" class="btn sm" id="add-row">+ 加一行</button></div>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="tbl" id="provider-table">
+        <thead>
+          <tr>
+            <th style="width:140px">名称</th>
+            <th style="width:175px">模型名</th>
+            <th style="width:205px">接口地址</th>
+            <th style="width:160px">API Key</th>
+            <th style="width:64px">关思考</th>
+            <th style="width:92px">状态</th>
+            <th style="width:120px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in items %}
+          <tr>
+            <td><input type="text" name="name" value="{{ item.name }}" placeholder="例如 学院-qwen"></td>
+            <td><input type="text" name="model" value="{{ item.model }}" placeholder="qwen3.8-27b"></td>
+            <td><input type="text" class="mono" name="api_base" value="{{ item.api_base }}" placeholder="http://host:port/v1"></td>
+            <td><input type="text" class="mono" name="api_key" value="{{ item.api_key_mask }}" placeholder="没有就留空"></td>
+            <td style="text-align:center"><input type="checkbox" name="think_{{ loop.index0 }}" {{ 'checked' if item.disable_thinking else '' }}></td>
+            <td><span class="live"><i></i>未测试</span></td>
+            <td><button type="button" class="btn sm test">测试</button> <button type="button" class="btn sm ghost danger del">删</button></td>
+          </tr>
+          {% endfor %}
+          {% if not items %}
+          <tr class="empty-row"><td colspan="7" class="empty">还没有配置供应商。点右上角「+ 加一行」开始。</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    <div class="card-p" style="padding-top:12px">
+      <span class="hint">「测试」会用这一行的地址和 Key 真发一句话给模型，<b>不会写入配置</b>——测通了再点保存。</span>
+    </div>
+  </div>
+
+  {% if items %}
+  <div class="row">
+    <div style="flex:0 0 auto"><button class="btn primary" type="submit">保存</button></div>
+    <div style="flex:1 1 auto" class="hint">保存后立刻生效，正在跑的对话不会被打断。</div>
+  </div>
+  {% endif %}
+</form>
+
+<script>
+(function () {
+  var table = document.getElementById('provider-table');
+  var tbody = table.querySelector('tbody');
+
+  function reindex() {
+    var rows = tbody.querySelectorAll('tr:not(.empty-row)');
+    rows.forEach(function (tr, i) {
+      var box = tr.querySelector('input[name^="think_"]');
+      if (box) box.name = 'think_' + i;
+    });
+    var empty = tbody.querySelector('.empty-row');
+    if (empty && rows.length) empty.remove();
+  }
+
+  function rowHtml() {
+    return '<td><input type="text" name="name" placeholder="例如 学院-qwen"></td>'
+      + '<td><input type="text" name="model" placeholder="qwen3.8-27b"></td>'
+      + '<td><input type="text" class="mono" name="api_base" placeholder="http://host:port/v1"></td>'
+      + '<td><input type="text" class="mono" name="api_key" placeholder="没有就留空"></td>'
+      + '<td style="text-align:center"><input type="checkbox" name="think_0"></td>'
+      + '<td><span class="live"><i></i>未测试</span></td>'
+      + '<td><button type="button" class="btn sm test">测试</button> <button type="button" class="btn sm ghost danger del">删</button></td>';
+  }
+
+  function setLive(tr, kind, text) {
+    var live = tr.querySelector('.live');
+    if (!live) return;
+    live.className = 'live' + (kind ? ' ' + kind : '');
+    live.innerHTML = '<i></i>' + text;
+  }
+
+  document.getElementById('add-row').addEventListener('click', function () {
+    var tr = document.createElement('tr');
+    tr.innerHTML = rowHtml();
+    tbody.appendChild(tr);
+    reindex();
+    tr.querySelector('input[name="model"]').focus();
+  });
+
+  tbody.addEventListener('click', function (ev) {
+    var btn = ev.target;
+    if (btn.classList.contains('del')) {
+      btn.closest('tr').remove();
+      reindex();
+      return;
+    }
+    if (!btn.classList.contains('test')) return;
+
+    var tr = btn.closest('tr');
+    var get = function (n) {
+      var el = tr.querySelector('input[name="' + n + '"]');
+      return el ? el.value.trim() : '';
+    };
+    var box = tr.querySelector('input[name^="think_"]');
+    var payload = {
+      name: get('name'), model: get('model'),
+      api_base: get('api_base'), api_key: get('api_key'),
+      disable_thinking: !!(box && box.checked)
+    };
+    if (!payload.model) { alert('先填模型名'); return; }
+
+    var old = btn.textContent;
+    btn.disabled = true; btn.textContent = '测试中…';
+    setLive(tr, '', '测试中…');
+    fetch('/admin/api/providers/test', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      setLive(tr, data.ok ? 'ok' : 'fail', data.ok ? '可用' : '不可用');
+      alert(data.ok ? ('可用：' + (data.detail || '')) : ('不可用：' + (data.detail || '未知原因')));
+    }).catch(function (err) {
+      setLive(tr, 'fail', '不可用');
+      alert('请求失败：' + err);
+    }).finally(function () {
+      btn.disabled = false; btn.textContent = old;
+    });
+  });
+
+  reindex();
+})();
+</script>
+{% endblock %}

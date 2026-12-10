@@ -1,0 +1,21 @@
+{# 顶部状态带：哪坏了能一眼看见，不需要单独的概览页 #}
+{% if status %}
+<div class="statusbar">
+  <span class="pill {{ status.im.level }}" title="{{ status.im.detail }}">
+    <i></i>{{ '飞书/钉钉' }} {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.im.level] }}
+  </span>
+  <span class="pill {{ status.mail.level }}" title="{{ status.mail.detail }}">
+    <i></i>邮箱 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.mail.level] }}
+  </span>
+  <span class="pill {{ status.llm.level }}" title="{{ status.llm.detail }}">
+    <i></i>模型 {{ {'ok': '正常', 'warn': '待确认', 'fail': '不通', 'info': '未配置'}[status.llm.level] }}
+  </span>
+
+  <span class="eff {{ status.effect.state }}" title="{{ status.effect.detail }}">
+    <i></i>{{ status.effect.label }}
+  </span>
+  {% if status.pending %}
+  <a class="more" href="/admin">还有 <b>{{ status.pending }}</b> 项待处理 ›</a>
+  {% endif %}
+</div>
+{% endif %}

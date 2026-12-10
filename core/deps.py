@@ -123,6 +123,51 @@ def get_container() -> Container:
     return _container
 
 
+async def reload_container() -> Container:
+    """重读 ``.env`` 并换上一个新容器（配置台「保存并生效」用）。
+
+    为什么必须整个换：``Settings`` 是 pydantic 模型、``Container`` 里的
+    ``LLMClient`` / ``MailboxClient`` / IM 客户端都在构造时把配置抄了一份。
+    只改环境变量不重建，就会出现「页面上显示改了、实际还在用旧值」——这正是
+    最容易被当成 bug 的假象。
+
+    新配置 = 「磁盘 ``.env`` 里的键重新读」+「当前进程的其余字段沿用」。
+    不整份重读的原因：数据库、路径这些不在配置台白名单里，测试和部署时它们
+    可能来自命令行/夹具覆盖而不是 ``.env``——整份重读会让「保存一次模型配置」
+    顺手把数据库连接换成文件里的值，那是灾难。
+
+    旧容器**延迟关闭**：当前请求可能还有 session 挂在上面，立刻 dispose 会让
+    正在飞的业务请求报「连接已关闭」。
+    """
+    import asyncio
+
+    from config.settings import reset_settings_cache
+
+    old = _container
+    fresh: Settings | None = None
+    if old is not None:
+        # 延迟导入：service 层反过来依赖 core 的地方不少，模块顶层引会绕成环
+        from service.config_service import disk_settings
+
+        fresh = disk_settings(old.settings)
+    reset_settings_cache()
+    new = set_container(build_container(fresh))
+    if old is not None and old is not new:
+        async def _close_later() -> None:
+            await asyncio.sleep(5)
+            try:
+                await old.aclose()
+            except Exception as exc:  # noqa: BLE001 - 关旧容器失败不影响新容器
+                logger.warning("container.close_old_failed", extra=log_extra(error=str(exc)))
+
+        try:
+            asyncio.get_running_loop().create_task(_close_later())
+        except RuntimeError:
+            # 没有事件循环（同步脚本里调用）：直接关
+            await old.aclose()
+    return new
+
+
 @dataclass
 class Services:
     """一个数据库会话内的一组用例服务。"""
@@ -276,5 +321,6 @@ __all__ = [
     "get_db",
     "get_services",
     "get_settings_dep",
+    "reload_container",
     "set_container",
 ]

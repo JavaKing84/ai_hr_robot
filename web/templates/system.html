@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}系统参数{% endblock %}
+
+{% block page_title %}系统参数{% endblock %}
+{% block page_desc %}
+  几个会直接影响对外行为的开关与阈值。带黄框的项改错会真的发信、真的派活，保存前要勾确认。
+{% endblock %}
+{% block page_actions %}
+  {% if undo and undo.available %}
+  <button class="btn danger" type="submit" form="undo-form">
+    <svg viewBox="0 0 24 24"><path d="M3 10h11a5 5 0 0 1 0 10h-4"/><path d="M7 6l-4 4 4 4"/></svg>撤销上次保存
+  </button>
+  {% endif %}
+  {% if not pending_token %}
+  <button class="btn primary" type="submit" form="system-form">
+    <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>预演保存
+  </button>
+  {% endif %}
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+
+{% if saved %}<div class="msg ok">已保存并已重新加载配置。</div>{% endif %}
+{% if undone %}<div class="msg warn">已撤销上一次保存，并重新加载了配置。撤销这件事本身也记进了下面的变更记录。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+{% if pending_token %}
+  <div class="card">
+    <div class="card-h">
+      <h2>生效后会有这些变化</h2>
+      <span class="note">确认后才写盘</span>
+    </div>
+    <div class="card-p">
+      <ul class="changes">
+        {% for item in preview %}<li>{{ item }}</li>{% endfor %}
+      </ul>
+      <form method="post" action="/admin/system" style="margin-top:16px">
+        <input type="hidden" name="pending_token" value="{{ pending_token }}">
+        <div class="f" style="max-width:560px">
+          <label>改动原因</label>
+          <input type="text" value="{{ reason }}" disabled>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <div style="flex:0 0 auto"><button class="btn primary" type="submit">确认保存</button></div>
+          <div style="flex:0 0 auto"><a class="btn ghost" href="/admin/system">取消</a></div>
+          <div style="flex:1 1 auto" class="hint">部分项（调度间隔、确认闸门）要重启才彻底生效，保存后状态带会提示。</div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+{% else %}
+  <form method="post" action="/admin/system" id="system-form">
+    <div class="card">
+      <div class="card-h"><h2>行为开关与阈值</h2><span class="note">改之前先看黄框里写的后果</span></div>
+      <div class="card-p">
+        <div class="fields">
+          {% for f in fields %}
+          <div class="f">
+            <label for="{{ f.key }}">
+              {{ f.label }}
+              {% if f.restart %}<span class="chip">需重启</span>{% endif %}
+            </label>
+
+            {% if f.kind == 'bool' %}
+              <label class="switch" style="margin:2px 0 3px">
+                <input type="hidden" name="{{ f.key }}" value="false">
+                <input type="checkbox" name="{{ f.key }}" value="true"
+                       {{ 'checked' if (f.submitted if f.submitted is defined else f.value) == 'true' else '' }}>
+              </label>
+            {% elif f.kind == 'enum' %}
+              <select name="{{ f.key }}">
+                {% for opt in f.choices %}
+                <option value="{{ opt }}" {{ 'selected' if (f.submitted if f.submitted is defined else f.value) == opt else '' }}>
+                  {{ f.choice_labels.get(opt, opt) }}
+                </option>
+                {% endfor %}
+              </select>
+            {% else %}
+              <input type="text" name="{{ f.key }}" inputmode="decimal"
+                     value="{{ f.submitted if f.submitted is defined else f.value }}">
+            {% endif %}
+
+            {% if f.help %}<div class="hint">{{ f.help }}</div>{% endif %}
+            <div class="hint mono">{{ f.key }}</div>
+
+            {% if f.risk %}
+            <div class="risk"><b>改了会怎样：</b>{{ f.risk }}</div>
+            {% if f.require_ack %}
+            <label class="checkline">
+              <input type="checkbox" name="ack_{{ f.key }}" value="1">
+              <span>我知道后果，确认修改</span>
+            </label>
+            {% endif %}
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>改动原因</h2><span class="note">必填，写进审计</span></div>
+      <div class="card-p">
+        <div class="f" style="max-width:620px">
+          <input type="text" name="reason" value="{{ reason }}" maxlength="200"
+                 placeholder="例如：面试通知改回需要主管确认">
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div style="flex:0 0 auto"><button class="btn primary" type="submit">预演保存</button></div>
+      <div style="flex:1 1 auto" class="hint">先看「生效后变化」，确认了才写盘。</div>
+    </div>
+  </form>
+{% endif %}
+
+{% if undo and undo.available %}
+<form method="post" action="/admin/config/undo" id="undo-form" style="display:none"
+      onsubmit="return confirm('撤销上一次保存（改了：{{ undo.what }}）？\n会从最近一份备份恢复 .env 并立刻重新加载配置。');">
+  <input type="hidden" name="section" value="system">
+  <input type="hidden" name="confirm" value="1">
+</form>
+{% elif undo and undo.reason %}
+<div class="notice info" style="margin-top:16px">
+  <span>i</span>
+  <div><b>这次不能一键撤销：</b>{{ undo.reason }}</div>
+</div>
+{% endif %}
+
+{% include "_changes.html" %}
+{% endblock %}

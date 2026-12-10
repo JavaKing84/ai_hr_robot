@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}登录{% endblock %}
+{% block shell %}
+<div class="login">
+  <div class="mark">
+    <div class="logo">hr</div>
+    <div>
+      <h1>ai-hr 招聘助手</h1>
+      <div class="hint" style="margin:0">管理后台</div>
+    </div>
+  </div>
+  {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+  <form method="post" action="/admin/login">
+    <label for="password">管理员口令</label>
+    <input id="password" type="password" name="password" autofocus
+           autocomplete="current-password" placeholder="ADMIN_PASSWORD">
+    <button type="submit">进入</button>
+  </form>
+  <p class="tip">口令在 <code>.env</code> 的 <code>ADMIN_PASSWORD</code> 里。登录状态保持 24 小时；改了口令，所有浏览器会立刻退出。</p>
+</div>
+{% endblock %}

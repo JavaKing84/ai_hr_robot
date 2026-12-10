@@ -279,6 +279,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     schema_revision = await ensure_schema(container)
     app.state.schema_revision = schema_revision
 
+    # 记录「本进程实际加载的配置摘要」：配置台的生效凭证全靠它。
+    # 必须放在迁移之后——表还没建就写不进去。
+    from service.config_state import record_loaded
+
+    await record_loaded(container)
+
     # 渠道切换与绑定投影全局只做一次：状态一致时不再重写全部主管。
     await ensure_active_channel(
         container,

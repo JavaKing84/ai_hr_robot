@@ -50,6 +50,7 @@ os.environ.setdefault("LOG_TO_FILE", "0")
 from client.mailbox import InboundEmail, parse_email_bytes
 from config.settings import BASE_DIR, Settings
 from core.db import (
+    Base,
     assert_disposable_database,
     build_engine,
     derive_test_database_url,
@@ -220,9 +221,19 @@ def _pg_unavailable_message(
 
 
 async def _create_schema(url: str) -> None:
-    """会话开始时按 ORM 模型建一次表（幂等）。"""
+    """会话开始时按 ORM 模型重建表结构。
+
+    **先 drop 再 create**（2026-12-10 改）：只做 ``create_all`` 时，模型新加的列
+    不会出现在已存在的表上——``runtime_state.config_loaded_rev`` 就是这么"消失"的，
+    表现为一串 ``UndefinedColumnError``，看起来像代码写错，其实是测试库没更新。
+    测试库本身就是一次性的（库名必须带 ``_test``），重建成本可以忽略。
+    """
+    import model  # noqa: F401  确保全部 ORM 模型完成注册
+
     engine = build_engine(url)
     try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
         await init_models(engine)
     finally:
         await engine.dispose()
@@ -425,3 +436,58 @@ def feishu_card_event(*, open_id: str, value: dict, message_id: str = "om_card_1
 def read_outbox(settings: Settings) -> list[InboundEmail]:
     files = sorted(settings.mail_outbox_dir.glob("*.eml"))
     return [parse_email_bytes(path.read_bytes(), raw_path=str(path)) for path in files]
+
+
+# --------------------------------------------------------------------- 配置台夹具
+
+
+#: 配置台口令。测试自己造一个，不依赖仓库 ``.env`` 里的 ``ADMIN_PASSWORD``。
+CONSOLE_PASSWORD = "console-test-pass"
+
+#: 配置台页面的临时 ``.env`` 种子。刻意与 ``Settings`` 默认值不同：
+#: 一旦「当前值」的口径从磁盘退回内存，依赖这些值的用例会当场失败。
+CONSOLE_ENV_SEED = (
+    "INTERVIEW_NOTICE_REQUIRE_CONFIRM=true\n"
+    "SUPERVISOR_BINDING_REQUIRE_HR_CONFIRM=true\n"
+    "SEMANTIC_SHADOW=true\n"
+    "BATCH_REJECT_CONFIRM_THRESHOLD=10\n"
+    "INTERVIEW_CONFIRM_TIMEOUT_HOURS=12\n"
+    "FOLLOWUP_POLL_MINUTES=5\n"
+    "OUTBOUND_MAX_RETRY=2\n"
+)
+
+
+@pytest.fixture
+def config_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """配置台读写的临时 ``.env``：绝不碰仓库里那份（那是真密钥），也不往 ``var/`` 堆备份。"""
+    from service import config_admin
+
+    path = tmp_path / ".env"
+    path.write_text(CONSOLE_ENV_SEED, encoding="utf-8")
+    monkeypatch.setattr(config_admin, "ENV_PATH", path)
+    monkeypatch.setattr(config_admin, "BACKUP_DIR", tmp_path / "backup" / "env")
+    return path
+
+
+@pytest.fixture
+async def config_console(container: Container, config_env: Path) -> AsyncIterator[AsyncClient]:
+    """已登录的配置台客户端（口令直接写在容器 settings 上，登录流程走真实路由）。"""
+    from core.deps import get_container
+    from web import routes as web_routes
+
+    container.settings.admin_password = CONSOLE_PASSWORD
+    # 状态带有 30 秒进程内缓存，用例之间会互相串味
+    web_routes._STATUS_CACHE.clear()
+
+    app = create_app(container.settings, container=container)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/admin/login", data={"password": CONSOLE_PASSWORD})
+        assert response.status_code == 303, "夹具自检：登录没成功"
+        yield client
+
+    # 确认保存会重建容器（真重建，不打桩）：换上去的那个也要关掉，
+    # 否则它的 engine 会一直挂在事件循环上。
+    current = get_container()
+    if current is not container:
+        await current.aclose()

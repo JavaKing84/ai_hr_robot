@@ -1,6 +1,7 @@
 """应用工厂：组装 FastAPI 实例、中间件、路由与健康检查。
 
-没有任何前端/静态资源：本产品的界面是飞书对话与邮件。
+界面有三层：飞书/钉钉对话（主管用）、邮件（主管与候选人用）、**配置台网页**
+（``/admin``，IT 主管装系统用）。
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ ai-hr｜飞书 / 钉钉 HR 招聘机器人（无界面）
 → 自动给候选人发面试通知邮件 → 监控 HR 邮箱处理改期/放弃回复。
 
 IM 平台由 ``IM_CHANNEL=feishu|dingtalk`` 选择，同一时间只有一个在线。
-本服务只提供内部运维接口（手动触发、查询留痕），**不面向终端用户提供页面**。
+``/api/v1/*`` 是内部运维接口（需要 ``X-API-Token``）；
+``/admin`` 是配置台，装系统时填部门、模型、邮箱用，需要 ``ADMIN_PASSWORD``。
 """
 
 
@@ -51,6 +53,10 @@ def create_app(settings: Settings | None = None, container: Container | None = N
 
     configure_middlewares(app)
     include_routers(app)
+    # 配置台：页面在 /admin，数据接口在 /admin/api（与页面同源）
+    from web.routes import router as admin_web_router
+
+    app.include_router(admin_web_router)
 
     @app.get("/livez", tags=["ops"], summary="存活探针（不探库）")
     async def livez() -> dict[str, str]:
@@ -107,6 +113,10 @@ def create_app(settings: Settings | None = None, container: Container | None = N
                 "positions": len(current.company_config.positions),
                 # 「有没有鉴权」必须在健康检查里看得见：disabled 就是生产风险
                 "auth": "enabled" if (current.settings.api_token or "").strip() else "disabled",
+                # 配置台有没有口令：没有就是「装不了系统」，交接时一眼能看出来
+                "admin_web": "enabled"
+                if (current.settings.admin_password or current.settings.api_token or "").strip()
+                else "disabled",
                 "inbound_poll_seconds": current.settings.inbound_poll_seconds,
                 # 库有没有升到最新版，交接时光看版本号就能判断，不用登库查
                 "schema_revision": getattr(app.state, "schema_revision", "") or "unknown",

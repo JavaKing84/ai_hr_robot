@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}大模型配置{% endblock %}
+
+{% block page_title %}大模型配置{% endblock %}
+{% block page_desc %}
+  按优先级从前往后试，前一个失败自动换下一个。Key 只显示掩码，留空表示不修改。
+{% endblock %}
+{% block page_actions %}
+  {% if undo and undo.available %}
+  <button class="btn danger" type="submit" form="undo-form">
+    <svg viewBox="0 0 24 24"><path d="M3 10h11a5 5 0 0 1 0 10h-4"/><path d="M7 6l-4 4 4 4"/></svg>撤销上次保存
+  </button>
+  {% endif %}
+  {% if not pending_token and rows %}
+  <button class="btn primary" type="submit" form="models-form">
+    <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>预演保存
+  </button>
+  {% endif %}
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+
+{% if saved %}<div class="msg ok">已保存并已重新加载配置。服务不需要重启，但**正在处理的请求**仍用旧值。</div>{% endif %}
+{% if undone %}<div class="msg warn">已撤销上一次保存，并重新加载了配置。撤销这件事本身也记进了变更记录。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+{% if typed_key %}
+<div class="msg warn">这次提交没有通过校验。<b>你刚填的 API Key 不会回显</b>（密钥不能进 HTML），
+若确实改过 Key，请在修正其他问题后重新填写一次。</div>
+{% endif %}
+
+{% if pending_token %}
+  {# ---------- 第二步：确认 ---------- #}
+  <div class="card">
+    <div class="card-h">
+      <h2>生效后会有这些变化</h2>
+      <span class="note">确认后才写盘，取消则什么都不改</span>
+    </div>
+    <div class="card-p">
+      <ul class="changes">
+        {% for item in preview %}<li>{{ item }}</li>{% endfor %}
+      </ul>
+
+      <form method="post" action="/admin/models" style="margin-top:16px">
+        <input type="hidden" name="pending_token" value="{{ pending_token }}">
+        <div class="f" style="max-width:560px">
+          <label>改动原因（必填，会进审计）</label>
+          <input type="text" value="{{ reason }}" disabled>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <div style="flex:0 0 auto"><button class="btn primary" type="submit">确认保存</button></div>
+          <div style="flex:0 0 auto"><a class="btn ghost" href="/admin/models">取消</a></div>
+          <div style="flex:1 1 auto" class="hint">预演令牌 5 分钟内有效；期间如果配置被别处改过，保存会被拦下。</div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+{% else %}
+  {# ---------- 第一步：编辑 + 预演 ---------- #}
+  <form method="post" action="/admin/models" id="models-form">
+    <div class="card">
+      <div class="card-h"><h2>调用策略</h2></div>
+      <div class="card-p">
+        <div class="f" style="max-width:380px">
+          <label for="llm_mode">模型模式</label>
+          <select id="llm_mode" name="llm_mode">
+            {% for value, text in modes.items() %}
+            <option value="{{ value }}" {{ 'selected' if mode == value else '' }}>{{ text }}</option>
+            {% endfor %}
+          </select>
+          <div class="hint">不确定就选 auto：配了 Key 就用模型，调不通就退回关键词规则，不会把一轮任务搞崩。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h2>供应商</h2>
+        <span class="note">「停用」只是不参与调用，参数保留，随时可以再开</span>
+        <div class="right"><button type="button" class="btn sm" id="add-row">+ 加一行</button></div>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="tbl" id="provider-table">
+          <thead>
+            <tr>
+              <th style="width:56px">启用</th>
+              <th style="width:72px">优先级</th>
+              <th style="width:132px">名称</th>
+              <th style="width:170px">模型名</th>
+              <th style="width:200px">接口地址</th>
+              <th style="width:158px">API Key</th>
+              <th style="width:58px">关思考</th>
+              <th style="width:70px"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in rows %}
+            <tr>
+              <td style="text-align:center">
+                <label class="switch">
+                  <input type="hidden" name="enabled_{{ loop.index0 }}" value="false" data-idx="enabled">
+                  <input type="checkbox" name="enabled_{{ loop.index0 }}" value="true" data-idx="enabled"
+                         {{ 'checked' if r.enabled else '' }}>
+                </label>
+              </td>
+              <td><input type="text" name="priority" value="{{ r.priority }}" inputmode="numeric"></td>
+              <td><input type="text" name="name" value="{{ r.name }}" placeholder="例如 学院-qwen"></td>
+              <td><input type="text" name="model" value="{{ r.model }}" placeholder="qwen3.8-27b"></td>
+              <td><input type="text" class="mono" name="api_base" value="{{ r.api_base }}" placeholder="http://host:port/v1"></td>
+              <td><input type="text" class="mono" name="api_key" value="{{ r.key_mask }}"
+                         placeholder="{{ '已填写，留空表示不修改' if r.has_key else '没有就留空' }}"></td>
+              <td style="text-align:center">
+                <input type="checkbox" name="think_{{ loop.index0 }}" data-idx="think"
+                       {{ 'checked' if r.disable_thinking else '' }}>
+              </td>
+              <td><button type="button" class="btn sm ghost del">删</button></td>
+            </tr>
+            {% endfor %}
+            {% if not rows %}
+            <tr class="empty-row"><td colspan="8" class="empty">还没有配置供应商。点右上角「+ 加一行」开始。</td></tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-p" style="padding-top:12px">
+        <span class="hint">顺序按「优先级」从小到大；优先级相同时按行序。全部停用会被拒绝保存——那等于所有调用都会失败。</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h2>改动原因</h2><span class="note">必填，写进审计</span></div>
+      <div class="card-p">
+        <div class="f" style="max-width:620px">
+          <input type="text" name="reason" value="{{ reason }}" maxlength="200"
+                 placeholder="例如：学院 qwen 限额用完了，临时切到 DeepSeek">
+          <div class="hint">一句人话即可。以后查"为什么改"时，只有这句话能回答。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div style="flex:0 0 auto"><button class="btn primary" type="submit">预演保存</button></div>
+      <div style="flex:1 1 auto" class="hint">先看「生效后变化」，确认了才写盘。</div>
+    </div>
+  </form>
+
+  <script>
+  (function () {
+    var tbody = document.querySelector('#provider-table tbody');
+
+    function reindex() {
+      var rows = tbody.querySelectorAll('tr:not(.empty-row)');
+      rows.forEach(function (tr, i) {
+        tr.querySelectorAll('[data-idx]').forEach(function (el) {
+          el.name = el.getAttribute('data-idx') + '_' + i;
+        });
+      });
+      var empty = tbody.querySelector('.empty-row');
+      if (empty && rows.length) empty.remove();
+    }
+
+    function rowHtml() {
+      return '<td style="text-align:center"><label class="switch">'
+        + '<input type="hidden" value="false" data-idx="enabled">'
+        + '<input type="checkbox" value="true" checked data-idx="enabled"></label></td>'
+        + '<td><input type="text" name="priority" inputmode="numeric"></td>'
+        + '<td><input type="text" name="name" placeholder="例如 备用"></td>'
+        + '<td><input type="text" name="model" placeholder="deepseek-chat"></td>'
+        + '<td><input type="text" class="mono" name="api_base" placeholder="https://api.deepseek.com/v1"></td>'
+        + '<td><input type="text" class="mono" name="api_key" placeholder="sk-..."></td>'
+        + '<td style="text-align:center"><input type="checkbox" data-idx="think"></td>'
+        + '<td><button type="button" class="btn sm ghost del">删</button></td>';
+    }
+
+    document.getElementById('add-row').addEventListener('click', function () {
+      var tr = document.createElement('tr');
+      tr.innerHTML = rowHtml();
+      tbody.appendChild(tr);
+      reindex();
+      tr.querySelector('input[name="model"]').focus();
+    });
+
+    tbody.addEventListener('click', function (ev) {
+      if (!ev.target.classList.contains('del')) return;
+      ev.target.closest('tr').remove();
+      reindex();
+    });
+
+    reindex();
+  })();
+  </script>
+{% endif %}
+
+{% if undo and undo.available %}
+{# 撤销表单放在主表单外：HTML 不允许 form 嵌套；页面确认一次，服务端还要 confirm=1 #}
+<form method="post" action="/admin/config/undo" id="undo-form" style="display:none"
+      onsubmit="return confirm('撤销上一次保存（改了：{{ undo.what }}）？\n会从最近一份备份恢复 .env 并立刻重新加载配置。');">
+  <input type="hidden" name="section" value="models">
+  <input type="hidden" name="confirm" value="1">
+</form>
+{% elif undo and undo.reason %}
+<div class="notice info" style="margin-top:16px">
+  <span>i</span>
+  <div><b>这次不能一键撤销：</b>{{ undo.reason }}</div>
+</div>
+{% endif %}
+
+{% include "_changes.html" %}
+{% endblock %}

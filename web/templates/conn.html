@@ -1,0 +1,310 @@
+{% extends "base.html" %}
+{% set is_im = only != 'email' %}
+{% set is_mail = only != 'im' %}
+{% block title %}{{ '即时消息' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
+
+{% block page_title %}{{ '即时消息' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
+{% block page_desc %}
+  {% if only == 'im' %}
+    飞书 / 钉钉的凭证都在这里。两个平台可以都填，真正生效的只有「主通知平台」那一套。
+  {% elif only == 'email' %}
+    发简历包、发面试通知走的就是这里配的邮箱。入站收信（主管回复）用 IMAP，两边都要填。
+  {% else %}
+    飞书 / 钉钉 / 邮箱的凭证都在这里。两个平台的凭证可以都填，真正生效的只有「主通知平台」那一套。
+  {% endif %}
+  保存后连接层会重建；改坏了可以从 <code>var/backup/env/</code> 找回上一份 <code>.env</code>。
+{% endblock %}
+{% block page_actions %}
+  {% if is_im %}
+  <button class="btn" type="submit" form="test-im">
+    <svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>测 IM 通道
+  </button>
+  {% endif %}
+  {% if is_mail %}
+  <button class="btn" type="submit" form="test-mail">
+    <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 7l9 6 9-6"/></svg>测邮件通道
+  </button>
+  {% endif %}
+  <button class="btn primary" type="submit" form="conn-form">
+    <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>保存
+  </button>
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+
+<form method="post" action="/admin/conn/test" id="test-im" style="display:none">
+  <input type="hidden" name="kind" value="im">
+  <input type="hidden" name="only" value="{{ only }}">
+</form>
+<form method="post" action="/admin/conn/test" id="test-mail" style="display:none">
+  <input type="hidden" name="kind" value="mail">
+  <input type="hidden" name="only" value="{{ only }}">
+</form>
+
+{% if saved %}<div class="msg ok">已保存，连接层已经按新配置重建。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+{% if legacy_keys %}
+<div class="msg err">
+  还留着历史错键：{{ legacy_keys|join('；') }}。它们不会被程序读取，等于白填。
+</div>
+{% endif %}
+
+{% if test_kind %}
+  {% if test_ok %}
+  <div class="msg ok">测试通过（{{ 'IM 通道' if test_kind == 'im' else '邮件通道' }}）：{{ test_detail }}</div>
+  {% else %}
+  <div class="msg err">测试失败（{{ 'IM 通道' if test_kind == 'im' else '邮件通道' }}）：{{ test_detail }}</div>
+  {% endif %}
+{% endif %}
+
+<form method="post" action="{{ form_action }}" id="conn-form">
+  {% if is_im %}
+  {# ---------- 主通知平台 ---------- #}
+  {% for section in sections if section.group == 'im' %}
+  {% for f in section.fields %}
+  <div class="card">
+    <div class="card-h">
+      <h2>主通知平台</h2>
+      <span class="note">一个公司只能选一个，两套凭证可以都填着</span>
+      <div class="right"><span class="badge {{ 'warn' if f.locked else 'ok' }}">{{ '已锁定' if f.locked else '可切换' }}</span></div>
+    </div>
+    <div class="card-p">
+      <div class="switchrow">
+        {% for opt in f.options %}
+        <label class="pick {{ 'on' if f.value == opt else '' }}{{ ' off' if f.locked else '' }}">
+          <input type="radio" name="{{ f.key }}" value="{{ opt }}"
+                 {{ 'checked' if f.value == opt else '' }}{{ ' disabled' if f.locked else '' }}>
+          <span class="pickb">{{ '飞书' if opt == 'feishu' else '钉钉' }}</span>
+          <span class="pickd">{{ '群机器人 + 应用身份，能发文件' if opt == 'feishu' else 'Stream 长连接，免公网回调' }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="hint"><span class="mono">{{ f.key }}</span> · 当前值 <code>{{ f.value }}</code>
+        {% if f.help %}· {{ f.help }}{% endif %}
+        · 切换后建议重启一次服务：业务层会立刻换，长连接进程要重启才会连新平台。
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  {% endfor %}
+
+  {# ---------- 两个平台的凭证：Tab 切换 ---------- #}
+  {% set panes = sections|selectattr('group', 'in', ['feishu', 'dingtalk'])|list %}
+  <div class="tabs">
+    {% for section in panes %}
+    <button type="button" class="tab {{ 'on' if section.group == settings.im_channel else '' }}"
+            data-tab="{{ section.group }}">
+      {{ section.title }}
+      {% if section.group == settings.im_channel %}<span class="tag">主平台</span>{% endif %}
+    </button>
+    {% endfor %}
+  </div>
+
+  {% for section in panes %}
+  {% set filled = section.fields|selectattr('has_value')|list|length %}
+  {% set total = section.fields|length %}
+  <div class="tabpane" data-pane="{{ section.group }}"
+       style="{{ '' if section.group == settings.im_channel else 'display:none' }}">
+    <div class="card">
+      <div class="card-h">
+        <h2>{{ section.title }}</h2>
+        <span class="note">{{ filled }} / {{ total }} 已填写</span>
+        <div class="right">
+          {% if filled == total and total > 0 %}
+          <span class="badge ok">已齐全</span>
+          {% elif filled == 0 %}
+          <span class="badge info">还没填</span>
+          {% else %}
+          <span class="badge warn">还差 {{ total - filled }} 项</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="card-p">
+        <div class="fields">
+          {% for f in section.fields %}
+          <div class="f">
+            <label for="{{ f.key }}">{{ f.label }}</label>
+            {% if f.options %}
+            <select id="{{ f.key }}" name="{{ f.key }}" {{ 'disabled' if f.locked else '' }}>
+              {% for opt in f.options %}
+              <option value="{{ opt }}" {{ 'selected' if f.value == opt else '' }}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+            {% elif f.secret %}
+            <input type="password" id="{{ f.key }}" name="{{ f.key }}" value=""
+                   autocomplete="new-password"
+                   placeholder="{{ '已设置（' + f.value + '），留空表示不修改' if f.has_value else '还没填' }}">
+            {% else %}
+            <input type="text" id="{{ f.key }}" name="{{ f.key }}" value="{{ f.value }}"
+                   {{ 'disabled' if f.locked else '' }}>
+            {% endif %}
+            <div class="hint mono">{{ f.key }}</div>
+            {% if f.help %}<div class="hint">{{ f.help }}</div>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="dept-f">
+        <button class="btn sm" type="submit" form="test-im">用当前配置发一条测试消息</button>
+        <span class="hint" style="margin:0">先保存、再测试，测的才是你刚填的那份配置。</span>
+        <span class="chip" style="margin-left:auto">保存即生效（连接层重建）</span>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  {% endif %}
+
+  {% if is_mail %}
+  {# ---------- 邮箱 ---------- #}
+  {% for section in sections if section.group == 'mail' %}
+  {% set filled = section.fields|selectattr('has_value')|list|length %}
+  {% set total = section.fields|length %}
+  <div class="card">
+    <div class="card-h">
+      <h2>{{ section.title }}</h2>
+      <span class="note">{{ filled }} / {{ total }} 已填写</span>
+      <div class="right">
+        {% if filled == total and total > 0 %}
+        <span class="badge ok">已齐全</span>
+        {% elif filled == 0 %}
+        <span class="badge info">还没填</span>
+        {% else %}
+        <span class="badge warn">还差 {{ total - filled }} 项</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="card-p">
+      <div class="fields">
+        {% for f in section.fields %}
+        <div class="f">
+          <label for="{{ f.key }}">{{ f.label }}</label>
+          {% if f.options %}
+          <select id="{{ f.key }}" name="{{ f.key }}" {{ 'disabled' if f.locked else '' }}>
+            {% for opt in f.options %}
+            <option value="{{ opt }}" {{ 'selected' if f.value == opt else '' }}>{{ opt }}</option>
+            {% endfor %}
+          </select>
+          {% elif f.secret %}
+          <input type="password" id="{{ f.key }}" name="{{ f.key }}" value=""
+                 autocomplete="new-password"
+                 placeholder="{{ '已设置（' + f.value + '），留空表示不修改' if f.has_value else '还没填' }}">
+          {% else %}
+          <input type="text" id="{{ f.key }}" name="{{ f.key }}" value="{{ f.value }}"
+                 {{ 'disabled' if f.locked else '' }}>
+          {% endif %}
+          <div class="hint mono">{{ f.key }}</div>
+          {% if f.help %}<div class="hint">{{ f.help }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="dept-f">
+      <button class="btn sm" type="submit" form="test-mail">用当前配置发一封测试邮件</button>
+      <span class="hint" style="margin:0">先保存、再测试，测的才是你刚填的那份配置。</span>
+      <span class="chip" style="margin-left:auto">保存即生效（连接层重建）</span>
+    </div>
+  </div>
+  {% endfor %}
+  {% endif %}
+
+  <div class="row">
+    <div style="flex:0 0 auto"><button class="btn primary" type="submit">保存</button></div>
+    <div style="flex:1 1 auto" class="hint">
+      {% if is_im %}IM 测试发到 <code>{{ settings.feishu_chat_id or '（未配群）' }}</code>／HR 本人。{% endif %}
+      {% if is_mail %}邮件测试发到 <code>{{ settings.hr_mailbox or '（未配 HR 邮箱）' }}</code>。{% endif %}
+    </div>
+  </div>
+</form>
+
+<script>
+(function () {
+  var tabs = document.querySelectorAll('.tabs .tab');
+  var panes = document.querySelectorAll('.tabpane');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      tabs.forEach(function (t) { t.classList.remove('on'); });
+      tab.classList.add('on');
+      panes.forEach(function (p) {
+        p.style.display = (p.getAttribute('data-pane') === tab.getAttribute('data-tab')) ? '' : 'none';
+      });
+    });
+  });
+
+  // 切主平台不是"改个下拉框"：换了平台等于换一套消息通道，必须点一次确认
+  var current = '{{ settings.im_channel }}';
+  var radios = document.querySelectorAll('.pick input[type=radio]');
+  radios.forEach(function (radio) {
+    radio.addEventListener('click', function () {
+      if (radio.value === current) return;
+      var from = current === 'feishu' ? '飞书' : '钉钉';
+      var to = radio.value === 'feishu' ? '飞书' : '钉钉';
+      var ok = confirm('把主通知平台从「' + from + '」换成「' + to + '」？\n'
+        + '保存后所有消息改走新平台；长连接进程需要重启才会连新平台。');
+      if (!ok) {
+        radios.forEach(function (r) { r.checked = (r.value === current); });
+      }
+    });
+  });
+})();
+</script>
+
+<div class="card" style="margin-top:20px">
+  <div class="card-h">
+    <h2>几个容易踩的点</h2>
+    <span class="note">
+      {% if is_im %}当前 IM {{ settings.im_channel }} · 飞书 {{ settings.feishu_mode }} · 钉钉 {{ settings.dingtalk_mode }}{% endif %}
+      {% if is_im and is_mail %} · {% endif %}
+      {% if is_mail %}邮件 {{ settings.mail_mode }}{% endif %}
+    </span>
+  </div>
+  <div class="card-b">
+    <div class="check warn">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">密钥留空 = 不修改</div>
+        <div class="d">页面上的密码框留空表示「别动它」。要彻底清空一个密钥，只能手改 <code>.env</code>——页面上分不清「忘了填」和「想删掉」。</div>
+      </div>
+    </div>
+    {% if is_im %}
+    <div class="check warn">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">两个平台都填着是正常的</div>
+        <div class="d">业务只读「主通知平台」那一套，另一套留着是为了临时切回来不用重填。两个 Tab 都显示「已齐全」不代表都在用。</div>
+      </div>
+    </div>
+    <div class="check warn">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">改了 IM_CHANNEL 要重启</div>
+        <div class="d">业务层会立刻换成新平台，但长连接进程（飞书 bridge / 钉钉 stream）要重启才会连新平台。</div>
+      </div>
+    </div>
+    {% endif %}
+    {% if is_mail %}
+    <div class="check warn">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">发信和收信是两套</div>
+        <div class="d">SMTP 管发（简历包、面试通知），IMAP 管收（主管在邮箱里回复）。只填 SMTP 时机器人能发出去，但收不到回复。</div>
+      </div>
+    </div>
+    <div class="check warn">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">授权码不是登录口令</div>
+        <div class="d">163 / QQ 邮箱要在后台单独开「SMTP 服务」并生成授权码，直接填登录密码一律认证失败。</div>
+      </div>
+    </div>
+    {% endif %}
+    <div class="check info">
+      <span class="dot"></span>
+      <div class="body">
+        <div class="t">测试通过 ≠ 能收消息</div>
+        <div class="d">这里只验「发得出去」。收消息还要平台后台把事件订阅发版，那是另一件事。</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
