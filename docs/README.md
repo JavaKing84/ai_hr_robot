@@ -8,30 +8,38 @@
 docs/
 ├── README.md                  # 本文件：总索引
 ├── 改动记录.md                # 【先看这个】按时间倒查每次改了什么、为什么、怎么验证
-├── API.md                     # 所有 HTTP 接口文档
-├── DECISIONS.md               # 决策台账（D-001~D-018）
+├── API.md                     # 所有 HTTP 接口文档（业务 + 配置台 + Resend）
+├── DECISIONS.md               # 决策台账
+│
+├── product/
+│   └── 产品介绍.md            # 当前产品定位、角色、闭环、边界
 │
 ├── design/                    # 设计与架构
 │   ├── architecture.md        # 架构与各阶段时序图
-│   └── innovation-statement.md # 创新点与借鉴清单
+│   ├── 钉钉适配方案.md
+│   └── 配置台v2_设计_20261210.md
 │
 ├── ops/                       # 部署与运维
-│   ├── database-setup.md      # PostgreSQL 配置与旧库迁移
-│   ├── llm-setup.md           # LLM 接入与降级顺序
-│   └── unattended-protocol.md # 无人值守部署与故障处置
+│   ├── deployment.md          # 当前部署手册（Linux/Docker/TLS/备份）
+│   ├── pg-deployment.md       # PostgreSQL 两种拓扑与排障
+│   ├── Resend邮件链路.md      # Resend 验签、Receiving API、附件、线程
+│   ├── 钉钉机器人创建清单.md
+│   ├── database-setup.md
+│   ├── llm-setup.md
+│   ├── unattended-protocol.md
+│   ├── UNATTENDED_EXECUTION_LOG.md # 本次交付执行记录
+│   └── DELIVERY_REPORT.md     # 最终交付报告（验收后生成）
+│
+├── guide/
+│   ├── IT管理员配置手册.md    # 配置台逐页说明
+│   └── 飞书自然语言助手.md
 │
 ├── quality/                   # 质量与测试
-│   ├── testing-report.md      # 测试覆盖报告
-│   ├── known-limitations.md   # 已知限制与修复记录
-│   ├── pdf-isolation-plan.md  # 损坏 PDF 隔离方案（演进方向）
-│   ├── Bug修复说明_20261112.md # Boss 简历解析故障修复记录
-│   └── 数据库切换PostgreSQL改动说明_20261113.md # 数据库从 SQLite 全面切 PostgreSQL 的改动台账
-│
-├── guide/                     # 操作指南
-│   └── 最简测试指南.md         # 用真邮箱 + 真飞书实测一遍的手册
+│   ├── testing-report.md
+│   ├── known-limitations.md
+│   └── ...
 │
 └── archive/                   # 归档
-    └── OPTIMIZATION-NOTES.md  # 优化记录（临时交付物，验收后可删）
 ```
 
 ## 按角色入口

@@ -14,7 +14,7 @@
 | 拓扑 | 数据库位置 | 适合谁 | 数据在哪 |
 |---|---|---|---|
 | **A. 全容器** | 同一台服务器上的 `postgres` 容器 | 单机部署、内网试用、不想另找数据库 | Docker 卷 `pgdata` |
-| **B. 远程库** | 已有的 PG 服务器（如 `10.191.44.66:15432`） | 公司已有 DBA / 已有备份策略 / 多台应用共用 | 那台服务器 |
+| **B. 远程库** | 已有的 PG 服务器（如 `pg.example.internal:5432`） | 公司已有 DBA / 已有备份策略 / 多台应用共用 | 那台服务器 |
 
 > ⚠️ **最容易踩的坑**：`docker-compose.yml` 里 `app` 服务的 `environment.DATABASE_URL` 是**硬编码**的
 > `postgresql+asyncpg://hr:${POSTGRES_PASSWORD}@postgres:5432/hr_ai_robot`。
@@ -119,7 +119,7 @@ docker compose exec app uv run --no-dev alembic check      # 输出 No new upgra
 
 ### 4.1 在远程库上建库与账号
 
-以管理员身份连上那台 PG（示例为 `10.191.44.66:15432`）：
+以管理员身份连上那台 PG（示例为 `pg.example.internal:5432`）：
 
 ```sql
 -- 账号（按公司规范命名，别用 admin 跑业务）
@@ -143,7 +143,7 @@ CREATE DATABASE hr_ai_robot
 
 ```bash
 # .env
-DATABASE_URL=postgresql+asyncpg://hr_app:口令@10.191.44.66:15432/hr_ai_robot
+DATABASE_URL=postgresql+asyncpg://hr_app:口令@pg.example.internal:5432/hr_ai_robot
 ```
 
 要点：
@@ -156,7 +156,7 @@ DATABASE_URL=postgresql+asyncpg://hr_app:口令@10.191.44.66:15432/hr_ai_robot
 
 ```bash
 docker run --rm -e PGPASSWORD='口令' postgres:16-alpine \
-  psql -h 10.191.44.66 -p 15432 -U hr_app -d hr_ai_robot -c "select version();"
+  psql -h pg.example.internal -p 15432 -U hr_app -d hr_ai_robot -c "select version();"
 ```
 
 ### 4.3 覆盖 compose 里的 DATABASE_URL（关键）
@@ -168,7 +168,7 @@ services:
   app:
     environment:
       # 覆盖主文件里指向 postgres 容器的那行（口令按 §4.2 做好 URL 编码）
-      DATABASE_URL: postgresql+asyncpg://hr_app:口令@10.191.44.66:15432/hr_ai_robot
+      DATABASE_URL: postgresql+asyncpg://hr_app:口令@pg.example.internal:5432/hr_ai_robot
 ```
 
 启动时**跳过本地 postgres**，用 `--no-deps`：
@@ -233,7 +233,7 @@ ls -lh /backup                     # 正常应有几百 KB 以上；0 字节说�
 ```bash
 mkdir -p /backup
 docker run --rm -e PGPASSWORD='口令' -v /backup:/backup postgres:16-alpine \
-  pg_dump -h 10.191.44.66 -p 15432 -U hr_app -d hr_ai_robot \
+  pg_dump -h pg.example.internal -p 15432 -U hr_app -d hr_ai_robot \
   -Fc -f /backup/hr_ai_robot_$(date +%F_%H%M).dump
 ```
 
