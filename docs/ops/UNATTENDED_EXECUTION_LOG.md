@@ -67,3 +67,14 @@
 - 增加 GitHub Actions CI（fatal lint + migration + pytest）
 - 待办：提交、双 Gitee 推送、GitHub 镜像核验、交付报告
 
+## 2026-12-11 04:00 — FINAL_VERIFICATION
+
+- 全量测试：`TEST_REQUIRE_LOCAL=1 pytest tests -q --junitxml=var/test-results/pytest.xml`
+  = 662 passed / 0 failed / 0 skipped，62.62s
+- `alembic check` = No new upgrade operations detected
+- `ruff check . --select E9,F63,F7,F82` = All checks passed
+- email-only 启动冒烟：`/livez` 200、`/health` ok、`/docs` 200、`/admin/login` 200
+- Gitee 双推：`33fff92` 已推送到 ncepu-bj 与 ma-lichen 的 develop，`ls-remote` SHA 一致
+- GitHub 镜像：Gitee 公开页面/API 未暴露镜像地址 → BLOCKED，需管理员在 Gitee 管理页确认
+- 真实 Resend/飞书/钉钉/SMTP/通讯录：未配置测试凭据 → BLOCKED，未虚报 live 成功
+
