@@ -24,7 +24,7 @@
 | `01_REPO_TREE.md` 目录树里的 `requirements.txt`、`requirements-dev.txt` | 已不存在；新增 `pyproject.toml`、`uv.lock` |
 | `05_CONFIG_AND_DEPLOYMENT.md` §3.2「装 requirements.txt」 | 改为 `COPY pyproject.toml uv.lock` + `uv sync --frozen --no-dev`，`Dockerfile` 已同步改好 |
 | `Dockerfile` 的 `CMD ["python", "main.py"]`（§6 R-3 记为缺陷） | 已修复为 `CMD ["uv","run","--no-dev","python","-m","core.main"]` |
-| 数据库：SQLite / 本机 PostgreSQL | 统一改用 **PostgreSQL**；业务库为团队远程 `10.191.44.66:15432/hr_ai_robot`，测试库由 `tests/conftest.py` 自动派生并强制带 `_test` 后缀 |
+| 数据库：SQLite / 本机 PostgreSQL | 统一改用 **PostgreSQL**；业务库为团队远程 `pg.example.internal:5432/hr_ai_robot`，测试库由 `tests/conftest.py` 自动派生并强制带 `_test` 后缀 |
 | 迁移版本 `0001_initial` / `0002` | 现在是 `0004_message_lookup`（0003 为 JSON→jsonb、timestamp→timestamptz 加固） |
 | `07_TESTS_AND_GAPS.md` 的「190 个用例」 | 现在 **222 条**（2026-11-14 实测，含新增的数据库安全护栏用例） |
 | 无接口鉴权 | 已实现 `X-API-Token` / `Bearer` 鉴权，但 `API_TOKEN` 当前**留空未启用**（部署到公网前必须配置） |
