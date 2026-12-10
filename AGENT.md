@@ -135,6 +135,7 @@ ruff check .
 |---|---|
 | `README.md` | 项目概览与快速开始 |
 | `docs/product/产品介绍.md` | 产品定位、角色、边界 |
+| `docs/guide/快速开始_非技术版.md` | 非技术读者上手：登录、配置、试跑、FAQ、名词表 |
 | `docs/ops/deployment.md` | 部署、TLS、备份、上线清单 |
 | `docs/guide/IT管理员配置手册.md` | 配置台逐页说明 |
 | `docs/ops/Resend邮件链路.md` | Resend 入站/出站 |

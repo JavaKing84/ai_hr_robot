@@ -31,6 +31,7 @@ docs/
 │   └── DELIVERY_REPORT.md     # 最终交付报告（验收后生成）
 │
 ├── guide/
+│   ├── 快速开始_非技术版.md  # 给 HR/主管：从登录到试跑，含 FAQ 与名词表
 │   ├── IT管理员配置手册.md    # 配置台逐页说明
 │   └── 飞书自然语言助手.md
 │
@@ -46,6 +47,8 @@ docs/
 
 | 你是谁 | 先看什么 |
 |---|---|
+| **HR / 部门主管 / 非技术同事** | `guide/快速开始_非技术版.md` → `product/产品介绍.md` |
+| **公司 IT（装系统、配页面）** | `ops/deployment.md` → `guide/IT管理员配置手册.md` → `guide/快速开始_非技术版.md` |
 | **接手/评审的人** | 根目录 `README.md` → `AGENT.md` → `docs/改动记录.md` → 本目录 `API.md`、`DECISIONS.md` |
 | **要知道最近改了什么** | `改动记录.md`（append-only，按时间追加） |
 | **要部署上线** | `ops/`（database-setup → llm-setup → unattended-protocol） |

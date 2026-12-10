@@ -5,6 +5,17 @@
 
 ---
 
+## 0. 我该先看哪份文档
+
+| 你是谁 | 从这里开始 |
+|---|---|
+| **HR / 部门主管 / 第一次接触** | [快速开始（非技术版）](docs/guide/快速开始_非技术版.md)：不写代码、不改配置，按页面点完 |
+| **公司 IT / 要装系统** | 本文第 3 节 → [部署手册](docs/ops/deployment.md) → [IT 管理员配置手册](docs/guide/IT管理员配置手册.md) |
+| **开发 / 运维 / 评审** | 本文 → [AGENT.md](AGENT.md) → [API 文档](docs/API.md) → [改动记录](docs/改动记录.md) |
+| **只想先看看产品边界** | [产品介绍](docs/product/产品介绍.md) |
+
+---
+
 ## 1. 能力概览
 
 | 能力 | 说明 |
@@ -105,6 +116,7 @@ python scripts/doctor.py
 
 | 文档 | 内容 |
 |---|---|
+| [快速开始（非技术版）](docs/guide/快速开始_非技术版.md) | 给 HR/主管：从登录到试跑，含常见问题与名词表 |
 | [产品介绍](docs/product/产品介绍.md) | 定位、角色、闭环、边界 |
 | [部署手册](docs/ops/deployment.md) | Linux/Docker、PG、TLS、备份、上线清单 |
 | [IT 管理员配置手册](docs/guide/IT管理员配置手册.md) | 配置台逐页说明 |

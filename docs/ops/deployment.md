@@ -14,6 +14,18 @@
 | 系统库 | `libmagic1`、`poppler-utils`（PDF/DOCX 解析） |
 | 反向代理 | Nginx/Caddy（TLS 与域名） |
 
+## 1.1 运行约束（先看，能省掉一类怪问题）
+
+- **配置台按单进程运行设计**：两步保存的「待确认令牌」、登录失败计数存在进程内存。
+  用 `uvicorn --workers N`（N>1）时，预演请求与确认请求可能落到不同进程，
+  表现为「确认时提示令牌不存在」；也见第 12 节。建议配置台只跑一个进程，
+  需要扩容时把配置台与业务接口分开部署，或使用带粘性会话的网关。
+- 定时任务（每日筛选、收信轮询、Resend 重试）都带 PG 咨询锁，可多副本；
+  但配置台本身仍建议单实例。
+- Resend 入站只依赖 webhook，不需要 IMAP 轮询：把 `INBOUND_POLL_SECONDS` 设为 `0`
+  可以少一轮无意义的收信操作。验签依赖 Python 包 `svix`（已列入 `pyproject.toml`，
+  `pip install -e .` 会自动安装）。
+
 ## 2. 目录与用户
 
 ```bash
@@ -71,7 +83,8 @@ IM_CHANNEL=feishu        # 或 dingtalk / email
 # 邮件
 MAIL_MODE=live
 MAIL_PROVIDER=smtp       # 或 resend
-MAIL_INBOUND_PROVIDER=imap  # 或 resend
+MAIL_INBOUND_PROVIDER=imap  # 或 resend（用 resend 时把 INBOUND_POLL_SECONDS 设为 0）
+INBOUND_POLL_SECONDS=300
 HR_MAILBOX=hr@example.com
 MAIL_ALLOWED_DOMAINS=example.com
 
@@ -183,6 +196,7 @@ pg_restore -d "$DATABASE_URL" --clean /backup/hr_2026-12-10.dump
 | `/health` 503 | 数据库连不上；看 `components.database_error` |
 | `/admin` 打不开 | 未设 `ADMIN_PASSWORD`/`API_TOKEN`；这是刻意拒绝裸奔 |
 | 保存后不生效 | 渠道/长连接类配置需要重启；模型/系统参数会自动热重载 |
+| 确认保存提示「令牌不存在/已过期」 | 多 worker 下预演与确认落到不同进程，或超过 5 分钟有效期；按 1.1 节改为单进程后重试 |
 | 飞书文件发不出 | 应用缺 `im:resource:upload` |
 | 钉钉不响应 | 群里必须 @ 机器人；Stream 是否在线看日志 `dingtalk.stream.*` |
 | Resend webhook 401 | 签名密钥不对或使用了重新序列化的 body |
