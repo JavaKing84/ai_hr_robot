@@ -32,14 +32,17 @@ ConditionOperator = Literal[
 
 
 class SupervisorConfig(BaseModel):
-    """部门主管：简历包与对话都在飞书，邮箱用于接收简历包副本（支持“原邮件回复”）."""
+    """部门主管：平台身份 + 邮箱副本（支持“原邮件回复”）。"""
 
     name: str
-    title: str = Field(description="称呼，如「张总」，用于飞书消息开头")
-    #: 预留的飞书 open_id：**可以留空**。留空时该主管等进群说一句「绑定<部门>」自助绑定。
-    #: 为什么允许留空：open_id 是「应用内用户标识」，同一个人换个应用就是另一个值，
-    #: 让 HR 去别处抄一串 ou_xxx 填进 YAML，抄对了也可能抄到另一个应用的视角。
+    title: str = Field(description="称呼，如「张总」，用于消息开头")
+    #: 飞书 open_id：**可以留空**。留空时该主管等进群说一句「绑定<部门>」自助绑定。
     feishu_open_id: str = ""
+    #: 钉钉 userId（企业内稳定，后台可见）。IT 管理员可预置，不必等主管先发消息。
+    dingtalk_user_id: str = ""
+    #: 部门群：IT 可预置，避免必须靠主管首次 @ 机器人时“学习”群 ID。
+    feishu_chat_id: str = ""
+    dingtalk_chat_id: str = ""
     email: str = ""
     #: 部门稳定标识（默认取部门名）。主管记录的 upsert 键、绑定时的匹配目标都用它，
     #: 不再用 open_id 当主键——那个字段现在可以是空的（未绑定）。

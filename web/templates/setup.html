@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}安装向导{% endblock %}
+{% block page_title %}安装向导{% endblock %}
+{% block page_desc %}
+  按缺项逐条修：每一项都给出「去哪个页面」。全部通过后，配置台才算可以正式启用。
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+<div class="card">
+  <div class="card-h">
+    <h2>配置检查</h2>
+    <span class="note">正常 {{ counts.ok }} · 注意 {{ counts.warn }} · 失败 {{ counts.fail }}</span>
+  </div>
+  <div class="card-p">
+    <ul class="checklist">
+      {% for row in rows %}
+      <li>
+        <span class="badge {{ 'ok' if row.check.level == 'ok' else ('warn' if row.check.level in ('warn','info') else 'fail') }}">
+          {{ row.check.level }}
+        </span>
+        <b>{{ row.check.title }}</b>
+        <span>{{ row.check.detail }}</span>
+        {% if row.check.hint %}<span class="hint">（{{ row.check.hint }}）</span>{% endif %}
+        {% if row.link and row.check.level != 'ok' %}<a class="btn sm" href="{{ row.link }}">去配置</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

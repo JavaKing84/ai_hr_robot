@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +12,9 @@ from model.position import Position
 from model.supervisor import Supervisor
 from repository.base import BaseRepository
 from schema.config import CompanyConfig
+
+if TYPE_CHECKING:  # pragma: no cover
+    from model.supervisor_binding import SupervisorBinding
 
 logger = get_logger(__name__)
 
@@ -35,7 +40,9 @@ class PositionRepository(BaseRepository[Position]):
         )
         return list(result.scalars().all())
 
-    async def sync_from_config(self, config: CompanyConfig) -> dict[str, int]:
+    async def sync_from_config(
+        self, config: CompanyConfig, *, channel: str = "feishu"
+    ) -> dict[str, int]:
         """把 YAML 的职位与主管写进数据库（upsert），返回变更统计。
 
         每轮任务开始时调用一次 —— 这就是「HR 改了配置，下一轮生效」的实现点。
@@ -43,6 +50,9 @@ class PositionRepository(BaseRepository[Position]):
         2026-11-14 起主管按 ``code``（部门稳定标识）去重，不再用 ``feishu_open_id``：
         后者现在允许为空（主管可以晚点自己绑定），而空值之间互不相等，
         拿它当 upsert 键会把所有未绑定主管合并成同一条，还不报错。
+
+        ``channel`` 决定职位快照里的 ``supervisor_open_id`` 存哪个平台 ID：
+        飞书取 open_id，钉钉取预置 userId；运行期仍优先使用自助绑定值。
         """
         created = updated = supervisors_created = supervisors_updated = 0
         deactivated = 0
@@ -113,6 +123,9 @@ class PositionRepository(BaseRepository[Position]):
                     department=department.name,
                     code=code,
                     feishu_open_id=open_id,
+                    dingtalk_user_id=(supervisor_cfg.dingtalk_user_id or "").strip() or None,
+                    feishu_chat_id=(supervisor_cfg.feishu_chat_id or "").strip(),
+                    dingtalk_chat_id=(supervisor_cfg.dingtalk_chat_id or "").strip(),
                     email=supervisor_cfg.email,
                 )
                 await self.add(supervisor)
@@ -122,6 +135,10 @@ class PositionRepository(BaseRepository[Position]):
                 supervisor.title = supervisor_cfg.title
                 supervisor.department = department.name
                 supervisor.email = supervisor_cfg.email
+                # 预置 ID / 群可以清空（IT 在页面上删掉），与运行期绑定字段分开处理。
+                supervisor.dingtalk_user_id = (supervisor_cfg.dingtalk_user_id or "").strip() or None
+                supervisor.feishu_chat_id = (supervisor_cfg.feishu_chat_id or "").strip()
+                supervisor.dingtalk_chat_id = (supervisor_cfg.dingtalk_chat_id or "").strip()
                 # 只在配置里真的写了 open_id 时才覆盖：HR 把 YAML 里的值清空，
                 # 不该顺手把主管已经自己绑定的号也抹掉（bound_open_id 从不被覆盖）。
                 if open_id:
@@ -129,7 +146,7 @@ class PositionRepository(BaseRepository[Position]):
                 supervisors_updated += 1
             await self.session.flush()
 
-            effective_open_id = supervisor.effective_open_id
+            effective_open_id = supervisor.effective_user_id(channel)
 
             for position_cfg in department.positions:
                 seen_codes.add(position_cfg.code)
@@ -147,6 +164,7 @@ class PositionRepository(BaseRepository[Position]):
                     "supervisor_title": supervisor_cfg.title,
                     # 存「当前真正能发到的号」：绑定过就是绑定值，没绑定就是配置值（可能为空）
                     "supervisor_open_id": effective_open_id,
+                    "supervisor_dingtalk_id": (supervisor_cfg.dingtalk_user_id or "").strip(),
                     "supervisor_email": supervisor_cfg.email,
                     "active": True,
                 }

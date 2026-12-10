@@ -216,15 +216,21 @@ async def test_conn_page_has_tabs_and_platform_radios(config_console) -> None:
 
 async def test_conn_switch_channel_writes_env(config_console, container, config_env: Path) -> None:
     container.settings.allow_im_channel_switch = True
-
-    response = await config_console.post(
-        "/admin/conn",
-        data={"IM_CHANNEL": "dingtalk"},
-        follow_redirects=False,
-    )
+    response = await _save_conn(config_console, "/admin/conn", {"IM_CHANNEL": "dingtalk"})
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/conn?saved=1"
     assert "IM_CHANNEL=dingtalk" in config_env.read_text(encoding="utf-8")
+
+
+async def _save_conn(client, path: str, data: dict[str, str]):
+    """连接页也走两步保存：先预演拿令牌，再确认落盘。"""
+    preview = await client.post(path, data=data)
+    assert preview.status_code == 200, preview.text
+    found = TOKEN_RE.search(preview.text)
+    assert found, f"{path} 的确认页里没有 pending_token"
+    return await client.post(
+        path, data={"pending_token": found.group(1)}, follow_redirects=False
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -364,10 +370,8 @@ async def test_im_save_does_not_touch_mail_keys(config_console, container, confi
         encoding="utf-8",
     )
 
-    response = await config_console.post(
-        "/admin/im",
-        data={"FEISHU_APP_ID": "cli_changed_on_im_page"},
-        follow_redirects=False,
+    response = await _save_conn(
+        config_console, "/admin/im", {"FEISHU_APP_ID": "cli_changed_on_im_page"}
     )
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/im?saved=1"
@@ -383,10 +387,8 @@ async def test_email_save_does_not_touch_im_keys(config_console, container, conf
         config_env.read_text(encoding="utf-8") + "\nFEISHU_CHAT_ID=oc_keep_me\n", encoding="utf-8"
     )
 
-    response = await config_console.post(
-        "/admin/email",
-        data={"HR_MAILBOX": "hr2@xingye-test.com"},
-        follow_redirects=False,
+    response = await _save_conn(
+        config_console, "/admin/email", {"HR_MAILBOX": "hr2@xingye-test.com"}
     )
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/email?saved=1"
@@ -407,7 +409,7 @@ async def test_conn_page_still_shows_both_blocks(config_console) -> None:
 async def test_sidebar_has_split_entries(config_console) -> None:
     body = (await config_console.get("/admin/im")).text
     assert 'href="/admin/im"' in body and 'href="/admin/email"' in body
-    assert "即时消息" in body and "邮箱" in body and "系统体检" in body
+    assert "办公软件配置" in body and "邮箱" in body and "系统体检" in body
     # 总览页改名后不能还挂着「总览」这个旧标题
     assert ">总览<" not in body
 
@@ -429,88 +431,18 @@ MAIL_KEYS = ("MAIL_MODE", "HR_MAILBOX", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "
 IM_KEYS = ("IM_CHANNEL", "FEISHU_APP_ID", "DINGTALK_APP_KEY")
 
 
-async def test_im_page_shows_only_im_block(config_console) -> None:
-    body = (await config_console.get("/admin/im")).text
-    for key in IM_KEYS:
-        assert f'name="{key}"' in body
-    for key in MAIL_KEYS:
-        assert f'name="{key}"' not in body, f"IM 页不该出现邮箱字段 {key}"
-    assert "主通知平台" in body
-    # 表单提交到自己的路径，不是合并页
-    assert 'action="/admin/im"' in body
 
 
-async def test_email_page_shows_only_mail_block(config_console) -> None:
-    body = (await config_console.get("/admin/email")).text
-    for key in MAIL_KEYS:
-        assert f'name="{key}"' in body
-    for key in IM_KEYS:
-        assert f'name="{key}"' not in body, f"邮箱页不该出现 IM 字段 {key}"
-    assert 'action="/admin/email"' in body
 
 
-async def test_im_save_does_not_touch_mail_keys(config_console, container, config_env: Path) -> None:
-    """拆页的高危点：只提交了 IM 那几项，邮箱那几行必须原样留着。"""
-    config_env.write_text(
-        config_env.read_text(encoding="utf-8")
-        + "\nMAIL_MODE=mock\nHR_MAILBOX=hr@xingye-test.com\n",
-        encoding="utf-8",
-    )
-
-    response = await config_console.post(
-        "/admin/im",
-        data={"FEISHU_APP_ID": "cli_changed_on_im_page"},
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/admin/im?saved=1"
-
-    text = config_env.read_text(encoding="utf-8")
-    assert "FEISHU_APP_ID=cli_changed_on_im_page" in text
-    assert "HR_MAILBOX=hr@xingye-test.com" in text, "邮箱被 IM 页的保存洗掉了"
-    assert "MAIL_MODE=mock" in text
 
 
-async def test_email_save_does_not_touch_im_keys(config_console, container, config_env: Path) -> None:
-    config_env.write_text(
-        config_env.read_text(encoding="utf-8") + "\nFEISHU_CHAT_ID=oc_keep_me\n", encoding="utf-8"
-    )
-
-    response = await config_console.post(
-        "/admin/email",
-        data={"HR_MAILBOX": "hr2@xingye-test.com"},
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/admin/email?saved=1"
-
-    text = config_env.read_text(encoding="utf-8")
-    assert "HR_MAILBOX=hr2@xingye-test.com" in text
-    assert "FEISHU_CHAT_ID=oc_keep_me" in text, "IM 配置被邮箱页的保存洗掉了"
 
 
-async def test_conn_page_still_shows_both_blocks(config_console) -> None:
-    """``/admin/conn`` 是兼容入口：老书签、老表单还要能一次改完两块。"""
-    body = (await config_console.get("/admin/conn")).text
-    assert 'name="IM_CHANNEL"' in body
-    assert 'name="HR_MAILBOX"' in body
-    assert 'action="/admin/conn"' in body
 
 
-async def test_sidebar_has_split_entries(config_console) -> None:
-    body = (await config_console.get("/admin/im")).text
-    assert 'href="/admin/im"' in body and 'href="/admin/email"' in body
-    assert "即时消息" in body and "邮箱" in body and "系统体检" in body
-    # 总览页改名后不能还挂着「总览」这个旧标题
-    assert ">总览<" not in body
 
 
-async def test_health_page_is_system_check(config_console) -> None:
-    """``/admin`` 不再是"总览"，而是系统体检页：要有体检清单，也要有状态带。"""
-    body = (await config_console.get("/admin")).text
-    assert "系统体检" in body
-    assert "体检清单" in body
-    assert 'class="statusbar"' in body
 
 
 async def test_undo_works_when_other_config_files_changed(
@@ -631,10 +563,10 @@ async def test_org_drawer_opens_from_query(config_console, container) -> None:
     assert "技术部 - 配置主管" in body
     # 右栏只读区
     assert "连接与授权" in body
-    assert "换群只能" in body
+    assert "部门群可在此预置" in body
     # 左栏那段静文案是防呆的核心：ID 填错比留空更麻烦
     assert "主管 ID 不知道就先留空" in body
-    assert "填错比留空更麻烦" in body
+    assert "飞书和钉钉是两套 ID" in body
 
 
 def test_org_row_marks_missing_supervisor_id() -> None:
@@ -785,184 +717,3 @@ async def test_org_departments_alias_serves_same_page(config_console) -> None:
 # --------------------------------------------------------------------------- #
 # 部门页：表格 + 右侧抽屉（2026-12-10 放弃卡片流）
 # --------------------------------------------------------------------------- #
-async def test_org_page_is_a_table_with_drawers(config_console, container) -> None:
-    """主页面只留一张表；每个部门一个抽屉，抽屉默认不展开。
-
-    卡片流被否掉的原因是「部门一多就没法管」：一屏放不下两张卡，横向扫视也
-    没有列对齐。这条用例把结构钉住——表头在、卡片容器不在、抽屉数=部门数。
-    """
-    await _bind(container, "技术部", chat_id="oc_tech_group_0001")
-    body = (await config_console.get("/admin/org")).text
-
-    for head in ("部门名称", "主管姓名", "联系方式", "授权状态", "当前生效群", "在招岗位", "操作"):
-        assert head in body, f"表格缺列：{head}"
-    assert "编辑配置" in body and "解绑主管" in body
-    assert 'class="grid2"' not in body, "卡片流容器不该再出现"
-
-    departments = [d.name for d in container.company_config.departments]
-    assert body.count('class="drawer"') == len(departments), "一个部门应该正好一个抽屉"
-    # 抽屉默认是收起的：不带上 dept 参数时不能有自动展开的（脚本里出现过不算，
-    # 只数真正的属性写法）
-    assert not re.search(r"data-autoopen[\s>]", body)
-
-    # 草稿提示条要在页面上说清楚「只写草稿、不碰 positions.yaml」
-    assert "只会保存为草稿" in body
-    assert "不会影响正在运行的生产配置" in body
-
-
-async def test_org_drawer_opens_from_query(config_console, container) -> None:
-    """``?dept=技术部`` 直接把该部门的抽屉打开——保存/解绑之后靠它停回原处。"""
-    body = (await config_console.get("/admin/org?dept=技术部")).text
-    assert len(re.findall(r"data-autoopen[\s>]", body)) == 1
-    assert "技术部 - 配置主管" in body
-    # 右栏只读区
-    assert "连接与授权" in body
-    assert "换群只能" in body
-    # 左栏那段静文案是防呆的核心：ID 填错比留空更麻烦
-    assert "主管 ID 不知道就先留空" in body
-    assert "填错比留空更麻烦" in body
-
-
-def test_org_row_marks_missing_supervisor_id() -> None:
-    """主管 ID 空着 = 等他自己认领，表格和抽屉里都要标黄，不能看着像「配好了」。
-
-    单独渲染模板：夹具里三个主管都预置了 open_id，走容器拼不出「空 ID」这个
-    状态，而这条恰恰是最容易漏的防呆（留空是正常状态，不是配错了）。
-    """
-    from web.routes import templates
-
-    row = {
-        "name": "技术部",
-        "code": "tech",
-        "supervisor": {"name": "张伟", "title": "张总", "email": "", "feishu_open_id": ""},
-        "positions": [{"code": "py", "title": "Python", "headcount": 1}],
-        "chat_id": "",
-        "chat_source": "无",
-        "state": "unbound",
-        "state_label": "未绑定",
-        "bound_at": "",
-        "channel": "feishu",
-        "external_id": "",
-        "in_flight": 0,
-        "has_draft": False,
-        "draft_file": "",
-    }
-    html = templates.get_template("org.html").render(
-        request=None,
-        page="org",
-        rows=[row],
-        focus="技术部",
-        company={"name": "示例", "hr_name": "HR", "hr_title": "招聘"},
-        mailbox={"address": "hr@xingye-test.com"},
-        config_error="",
-        saved=False,
-        unbound=False,
-        restored=False,
-        impact=[],
-        error="",
-        status=None,
-    )
-    assert "ID 未填" in html
-    assert html.count("留空待认领") == 2, "表格一行 + 抽屉里各一处"
-    # 没绑群：表格里红字「未绑定」，抽屉右栏红块
-    assert "简历包不会派出" in html
-
-
-async def test_org_save_from_drawer_returns_to_same_drawer(
-    config_console, container, draft_dir
-) -> None:
-    """抽屉里保存 → 回到同一个抽屉（不把人甩回列表顶部）。"""
-    response = await config_console.post(
-        "/admin/org",
-        data={
-            "dept": "产品部",
-            "sup_name": "李娜",
-            "sup_title": "李总",
-            "sup_email": "lina@xingye-test.com",
-            "sup_open_id": "",
-            "drawer": "1",
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/admin/org?saved=1&dept=%E4%BA%A7%E5%93%81%E9%83%A8"
-    assert (draft_dir / "产品部-*.yaml") or list(draft_dir.glob("*.yaml"))
-
-    body = (await config_console.get(response.headers["location"])).text
-    assert "草稿生效中" in body, "有草稿的部门抽屉上要标出来"
-    assert 'data-open' in body
-    assert "草稿</span>" in body or ">草稿<" in body
-
-
-async def test_org_page_marks_draft_rows(config_console, container, draft_dir) -> None:
-    """表格里「这条吃的是草稿」要一眼看出来：草稿 tag + 「删除草稿」可用。"""
-    config_admin.write_department_drafts(
-        {"技术部": config_admin.SupervisorDraft(name="李四", email="lisi@xingye-test.com")},
-        draft_dir=draft_dir,
-    )
-    body = (await config_console.get("/admin/org?dept=技术部")).text
-    assert "tag draft" in body
-    assert "草稿生效中" in body
-    assert "disabled" not in body.split("草稿生效中", 1)[1][:2000], "有草稿时删除按钮要可用"
-
-
-async def test_org_draft_delete_restores_native_config(
-    config_console, container, draft_dir
-) -> None:
-    """删除草稿 = 回到 positions.yaml。文件要真删、要留审计、要重新加载。"""
-    config_admin.write_department_drafts(
-        {"技术部": config_admin.SupervisorDraft(name="李四")},
-        draft_dir=draft_dir,
-    )
-    files = list(draft_dir.glob("*.yaml"))
-    assert len(files) == 1
-
-    response = await config_console.post(
-        "/admin/org/draft/delete",
-        data={"dept": "技术部", "confirm": "1"},
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert "restored=1" in response.headers["location"]
-    assert not list(draft_dir.glob("*.yaml")), "草稿文件要真的删掉"
-
-    from service import config_service
-
-    async with container.session_factory() as session:
-        rows = await config_service.recent_audits(session, limit=3, section="org")
-    assert rows[0].action == "draft_delete"
-    assert rows[0].keys == ["技术部"]
-
-    body = (await config_console.get("/admin/org?restored=1")).text
-    assert "恢复成" in body
-
-
-async def test_org_draft_delete_requires_draft_and_confirm(
-    config_console, container, draft_dir
-) -> None:
-    """两个防呆：没草稿不许删（那会让人以为「点了却没用」）；少 confirm 也不许删。"""
-    no_draft = await config_console.post(
-        "/admin/org/draft/delete",
-        data={"dept": "技术部", "confirm": "1"},
-        follow_redirects=False,
-    )
-    assert no_draft.status_code == 303
-    assert "error=" in no_draft.headers["location"]
-    assert "%E6%B2%A1%E6%9C%89" in no_draft.headers["location"], "要明说「没有草稿」"
-
-    config_admin.write_department_drafts(
-        {"技术部": config_admin.SupervisorDraft(name="李四")},
-        draft_dir=draft_dir,
-    )
-    half = await config_console.post(
-        "/admin/org/draft/delete", data={"dept": "技术部"}, follow_redirects=False
-    )
-    assert half.status_code == 303
-    assert "error=" in half.headers["location"]
-    assert list(draft_dir.glob("*.yaml")), "没确认就不能删"
-
-
-async def test_org_departments_alias_serves_same_page(config_console) -> None:
-    """``/admin/departments`` 与 ``/admin/org`` 是同一页：老书签和新叫法都得能开。"""
-    body = (await config_console.get("/admin/departments")).text
-    assert "部门名称" in body and "class=\"statusbar\"" in body

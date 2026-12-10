@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}岗位与筛选{% endblock %}
+{% block page_title %}岗位与筛选{% endblock %}
+{% block page_desc %}
+  编辑岗位关键词、硬性条件、权重与及格线。保存写入 <code>config/positions.d/</code> 覆盖草稿，
+  下一轮任务立即生效；不会修改 <code>positions.yaml</code>。
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+{% if saved %}<div class="msg ok">已保存并重新加载。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <div class="card-h"><h2>岗位列表</h2><span class="note">{{ rows|length }} 个岗位</span></div>
+  <table class="tbl">
+    <thead><tr><th>部门</th><th>岗位</th><th>code</th><th>人数</th><th>及格线</th><th>关键词</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.department }}</td>
+        <td>{{ row.title }}</td>
+        <td class="mono">{{ row.code }}</td>
+        <td>{{ row.headcount }}</td>
+        <td>{{ row.threshold }}</td>
+        <td>{{ row.keywords or '—' }}</td>
+        <td><a class="btn sm" href="#pos-{{ loop.index }}">编辑规则</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7"><div class="empty">还没有岗位。先在组织页新增部门，或在下方新增岗位。</div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% for row in rows %}
+<details class="card" id="pos-{{ loop.index }}" {% if focus and focus.code == row.code %}open{% endif %}>
+  <summary class="card-h" style="cursor:pointer"><h2>{{ row.title }}</h2><span class="note mono">{{ row.code }}</span></summary>
+  <form method="post" action="/admin/positions" class="card-p">
+    <input type="hidden" name="code" value="{{ row.code }}">
+    <div class="f"><label>岗位名称</label><input type="text" name="title" value="{{ row.title }}" maxlength="128"></div>
+    <div class="f"><label>所属部门</label>
+      <select name="department">
+        {% for d in departments %}<option value="{{ d }}" {{ 'selected' if d == row.department else '' }}>{{ d }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="f"><label>招聘人数</label><input type="text" name="headcount" value="{{ row.headcount }}"></div>
+    <div class="f"><label>关键词（逗号分隔）</label><input type="text" name="keywords" value="{{ row.keywords }}"></div>
+    <div class="f"><label>及格线</label><input type="text" name="threshold" value="{{ row.threshold }}"></div>
+    <div class="f"><label>岗位描述</label><textarea name="description" rows="3">{{ row.description }}</textarea></div>
+    <div class="f"><label>筛选规则 JSON</label>
+      <textarea name="screening_json" rows="12" class="mono">{{ row.screening | tojson(indent=2) }}</textarea>
+      <div class="hint">hard_conditions / weighted / semantic_weight / always_pass_names 都在这里。</div>
+    </div>
+    <div class="f"><label>改动原因</label><input type="text" name="reason" maxlength="200" placeholder="审计里会记录"></div>
+    <div class="drawer-acts"><button class="btn primary" type="submit">保存岗位</button></div>
+  </form>
+</details>
+{% endfor %}
+
+<details class="card" id="new-position">
+  <summary class="card-h" style="cursor:pointer"><h2>+ 新增岗位</h2><span class="note">写入 positions.d 草稿</span></summary>
+  <form method="post" action="/admin/positions" class="card-p">
+    <div class="f"><label>岗位 code <span class="req">*</span></label><input type="text" name="code" placeholder="backend_senior" required></div>
+    <div class="f"><label>岗位名称 <span class="req">*</span></label><input type="text" name="title" placeholder="高级后端工程师" required></div>
+    <div class="f"><label>所属部门</label>
+      <select name="department">
+        {% for d in departments %}<option value="{{ d }}">{{ d }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="f"><label>招聘人数</label><input type="text" name="headcount" value="1"></div>
+    <div class="f"><label>关键词（逗号分隔）</label><input type="text" name="keywords" placeholder="后端,Python,FastAPI"></div>
+    <div class="f"><label>及格线</label><input type="text" name="threshold" value="60"></div>
+    <div class="f"><label>筛选规则 JSON</label>
+      <textarea name="screening_json" rows="8" class="mono">{"hard_conditions": [], "weighted": [], "semantic_weight": 0, "always_pass_names": [], "threshold": 60}</textarea>
+    </div>
+    <div class="drawer-acts"><button class="btn primary" type="submit">创建岗位</button></div>
+  </form>
+</details>
+{% endblock %}

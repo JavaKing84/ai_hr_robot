@@ -51,6 +51,8 @@ class Field:
     require_ack: bool = False
     #: 是否要重启才生效
     restart: bool = False
+    #: 密钥字段：预演与错误文案里只说「已更新」，不回显值
+    secret: bool = False
 
     @property
     def attr(self) -> str:
@@ -138,6 +140,62 @@ SECTIONS: dict[str, tuple[Field, ...]] = {
     # models 页的 provider 行是动态数组，不在字段表里；这里只放「模式」一个标量
     "models": (MODELS_MODE_FIELD,),
 }
+
+# --------------------------------------------------------------------------- #
+# 连接配置：办公软件 / 邮箱（页面与 JSON API 共用同一份白名单）
+# --------------------------------------------------------------------------- #
+IM_FIELDS: tuple[Field, ...] = (
+    Field("IM_CHANNEL", "主办公软件", "enum", ("feishu", "dingtalk", "email"), restart=True),
+    Field("FEISHU_MODE", "飞书模式", "enum", ("live", "mock")),
+    Field("FEISHU_APP_ID", "飞书 App ID"),
+    Field("FEISHU_APP_SECRET", "飞书 App Secret", secret=True),
+    Field("FEISHU_CHAT_ID", "飞书群 chat_id"),
+    Field("FEISHU_HR_CHAT_ID", "飞书 HR 协调群 chat_id"),
+    Field("FEISHU_PUSH_TARGET", "飞书推送目标", "enum", ("group", "user")),
+    Field("FEISHU_MENTION_OPEN_IDS", "飞书群 @ 人员"),
+    Field("FEISHU_WEBHOOK_URL", "飞书群 webhook", secret=True),
+    Field("FEISHU_VERIFY_MODE", "飞书回调校验", "enum", ("auto", "strict", "off")),
+    Field("FEISHU_VERIFICATION_TOKEN", "飞书 Verification Token", secret=True),
+    Field("FEISHU_ENCRYPT_KEY", "飞书 Encrypt Key", secret=True),
+    Field("HR_FEISHU_OPEN_ID", "HR 飞书 open_id"),
+    Field("DINGTALK_MODE", "钉钉模式", "enum", ("live", "mock")),
+    Field("DINGTALK_APP_KEY", "钉钉 Client ID / AppKey"),
+    Field("DINGTALK_APP_SECRET", "钉钉 Client Secret", secret=True),
+    Field("DINGTALK_CLIENT_ID", "钉钉 Stream Client ID"),
+    Field("DINGTALK_ROBOT_CODE", "钉钉 RobotCode"),
+    Field("DINGTALK_CHAT_ID", "钉钉默认群 ID"),
+    Field("DINGTALK_HR_CHAT_ID", "钉钉 HR 协调群 ID"),
+    Field("DINGTALK_PUSH_TARGET", "钉钉推送目标", "enum", ("group", "user")),
+    Field("DINGTALK_MENTION_USER_IDS", "钉钉群 @ 人员"),
+    Field("HR_DINGTALK_USER_ID", "HR 钉钉 userId"),
+)
+
+EMAIL_FIELDS: tuple[Field, ...] = (
+    Field("MAIL_MODE", "邮件模式", "enum", ("live", "mock", "off")),
+    Field("MAIL_PROVIDER", "出站通道", "enum", ("smtp", "resend")),
+    Field("MAIL_INBOUND_PROVIDER", "入站通道", "enum", ("imap", "resend")),
+    Field("HR_MAILBOX", "HR 邮箱"),
+    Field("HR_SENDER_NAME", "发件人显示名"),
+    Field("MAIL_ALLOWED_DOMAINS", "允许的主管/HR 邮箱域名"),
+    Field("SMTP_HOST", "SMTP 主机"),
+    Field("SMTP_PORT", "SMTP 端口", "int", minimum=1, maximum=65535),
+    Field("SMTP_USER", "SMTP 账号"),
+    Field("SMTP_PASSWORD", "SMTP 密码", secret=True),
+    Field("IMAP_HOST", "IMAP 主机"),
+    Field("IMAP_PORT", "IMAP 端口", "int", minimum=1, maximum=65535),
+    Field("IMAP_USER", "IMAP 账号"),
+    Field("IMAP_PASSWORD", "IMAP 密码", secret=True),
+    Field("IMAP_INBOX", "收件文件夹"),
+    Field("INBOUND_POLL_SECONDS", "邮件轮询秒数", "int", minimum=0, maximum=86400),
+    Field("RESEND_API_KEY", "Resend API Key", secret=True),
+    Field("RESEND_WEBHOOK_SECRET", "Resend Webhook 签名密钥", secret=True),
+    Field("RESEND_FROM", "Resend 发件地址"),
+    Field("RESEND_RETRY_SECONDS", "Resend 事件重试间隔秒数", "int", minimum=0, maximum=3600),
+)
+
+SECTIONS["im"] = IM_FIELDS
+SECTIONS["email"] = EMAIL_FIELDS
+SECTIONS["conn"] = IM_FIELDS + EMAIL_FIELDS
 
 
 def section(section_name: str) -> tuple[Field, ...]:
@@ -230,6 +288,9 @@ def collect(
             raw: object = values[-1] if values else "false"
         else:
             raw = form.get(item.key)
+        # 密钥留空 = 不修改；传回掩码（***）= 也不修改。页面与接口共用这个约定。
+        if item.secret and (not str(raw or "").strip() or "***" in str(raw)):
+            continue
         try:
             value = coerce(item, raw)
         except FieldError as exc:

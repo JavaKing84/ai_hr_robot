@@ -4,6 +4,7 @@ from model.candidate import Candidate, CandidateStatus
 from model.config_audit import ConfigAudit
 from model.email_thread import EmailThread, ThreadKind
 from model.event import Actor, Event
+from model.inbound_email_event import InboundEmailEvent
 from model.message import Channel, Direction, Message
 from model.position import Position
 from model.runtime_state import RuntimeState
@@ -18,6 +19,7 @@ __all__ = [
     "ThreadKind",
     "Actor",
     "Event",
+    "InboundEmailEvent",
     "Channel",
     "Direction",
     "Message",

@@ -16,7 +16,7 @@ class MessageRepository(BaseRepository[Message]):
     async def find_sent_by_message_id(self, message_id: str) -> Message | None:
         """按 Message-ID 找「我们自己发出去的邮件」。
 
-        用途：识别自投回流的邮件。演示环境里主管邮箱就是 HR 邮箱（``18786112948@163.com``），
+        用途：识别自投回流的邮件。演示环境里主管邮箱就是 HR 邮箱（``supervisor@example.com``），
         简历包发出去会回到同一个收件箱，如果照常处理，它会被当成「主管说了句话」，
         每次发包都触发一次自问自答，还会重复登记一条线程（2026-11-14 真机实测到）。
 

@@ -82,7 +82,7 @@ class Orchestrator:
             self.notification.company = fresh.company
             self.notification.mailbox_config = fresh.mailbox
 
-        stats = await self.positions.sync_from_config(fresh)
+        stats = await self.positions.sync_from_config(fresh, channel=self.settings.chat_channel)
         await self.session.commit()
         logger.info("config.synced", extra=log_extra(**stats))
         return stats

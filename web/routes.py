@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -211,6 +212,9 @@ async def _org_rows(
                     "title": supervisor.title,
                     "email": supervisor.email,
                     "feishu_open_id": supervisor.feishu_open_id,
+                    "dingtalk_user_id": supervisor.dingtalk_user_id,
+                    "feishu_chat_id": supervisor.feishu_chat_id,
+                    "dingtalk_chat_id": supervisor.dingtalk_chat_id,
                 },
                 "positions": [
                     {"code": p.code, "title": p.title, "headcount": p.headcount}
@@ -344,6 +348,9 @@ async def org_save(
     sup_titles = form.getlist("sup_title")
     sup_emails = form.getlist("sup_email")
     sup_open_ids = form.getlist("sup_open_id")
+    sup_dingtalk_ids = form.getlist("sup_dingtalk_id")
+    sup_feishu_groups = form.getlist("sup_feishu_group")
+    sup_dingtalk_groups = form.getlist("sup_dingtalk_group")
     # 抽屉里的表单会带上抽屉标记：保存完要把人送回同一个抽屉，而不是关掉就走。
     from_drawer = str(form.get("drawer") or "") == "1"
     back = "/admin/departments" if request.url.path.endswith("/departments") else "/admin/org"
@@ -397,6 +404,9 @@ async def org_save(
             title=str(sup_titles[idx]) if idx < len(sup_titles) else "",
             email=str(sup_emails[idx]) if idx < len(sup_emails) else "",
             feishu_open_id=str(sup_open_ids[idx]) if idx < len(sup_open_ids) else "",
+            dingtalk_user_id=str(sup_dingtalk_ids[idx]) if idx < len(sup_dingtalk_ids) else "",
+            feishu_chat_id=str(sup_feishu_groups[idx]) if idx < len(sup_feishu_groups) else "",
+            dingtalk_chat_id=str(sup_dingtalk_groups[idx]) if idx < len(sup_dingtalk_groups) else "",
         )
 
     try:
@@ -404,6 +414,7 @@ async def org_save(
             entries,
             draft_dir=config_admin.default_draft_dir(settings.config_path),
             known_departments=departments,
+            channel=settings.im_channel,
         )
     except ConfigError as exc:
         return await _fail(str(exc))
@@ -441,6 +452,289 @@ async def org_save(
         only = next(iter(entries))
         return RedirectResponse(f"{back}?saved=1&dept={quote(only)}", status_code=303)
     return RedirectResponse(f"{back}?saved=1", status_code=303)
+
+
+@router.post("/admin/org/new", response_class=HTMLResponse, include_in_schema=False)
+async def org_new(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+    services: Services = Depends(get_services),
+) -> Response:
+    """新增部门：IT 管理员在页面上填部门名和主管信息，不再手改 positions.yaml。
+
+    新部门先落 ``departments.d/`` 草稿，再由 ``sync_config`` 合并进运行配置。
+    草稿合并逻辑对「配置里不存在的部门」是整份追加，所以不需要先改主 YAML。
+    岗位可以之后在岗位配置里补；没有岗位的部门不会派发简历，只作为组织占位。
+    """
+    if not auth.is_configured(settings):
+        return _render(request, "setup_required.html", page="login")
+    if not _logged_in(request, settings):
+        return RedirectResponse("/admin/login", status_code=303)
+
+    form = await request.form()
+    department = str(form.get("dept_name") or "").strip()
+    if not department:
+        return _redirect_with_error(request, "org", "部门名称不能为空")
+    container = get_container()
+    existing = [d.name for d in container.company_config.departments]
+    if department in existing:
+        return _redirect_with_error(request, "org", f"部门「{department}」已存在，请直接编辑")
+
+    entry = SupervisorDraft(
+        name=str(form.get("sup_name") or "").strip(),
+        title=str(form.get("sup_title") or "").strip(),
+        email=str(form.get("sup_email") or "").strip(),
+        feishu_open_id=str(form.get("sup_open_id") or "").strip(),
+        dingtalk_user_id=str(form.get("sup_dingtalk_id") or "").strip(),
+        feishu_chat_id=str(form.get("sup_feishu_group") or "").strip(),
+        dingtalk_chat_id=str(form.get("sup_dingtalk_group") or "").strip(),
+    )
+    try:
+        config_admin.write_department_drafts(
+            {department: entry},
+            draft_dir=config_admin.default_draft_dir(settings.config_path),
+            channel=settings.im_channel,
+        )
+    except (ConfigError, OSError) as exc:
+        return _redirect_with_error(request, "org", f"新增部门失败：{exc}")
+
+    try:
+        await services.orchestrator.sync_config()
+    except Exception as exc:  # noqa: BLE001 - 草稿已落盘，必须让人知道没生效
+        logger.error("admin.org_new_sync_failed", extra={"error": str(exc)})
+        return _redirect_with_error(
+            request, "org", f"部门草稿已写入，但重新加载配置失败：{exc}"
+        )
+
+    await config_service.write_audit(
+        services.session,
+        section="org",
+        action="create",
+        keys=[department],
+        reason=str(form.get("reason") or "").strip() or "在配置台新增部门",
+        detail=f"新增部门「{department}」，主管 {entry.name or '（待指定）'}",
+    )
+    logger.info("admin.org_created", extra={"department": department})
+    from urllib.parse import quote
+
+    return RedirectResponse(f"/admin/org?saved=1&dept={quote(department)}", status_code=303)
+
+
+# --------------------------------------------------------------------------- #
+# 公司与邮箱资料
+# --------------------------------------------------------------------------- #
+@router.get("/admin/setup", response_class=HTMLResponse, include_in_schema=False)
+async def setup_page(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    blocked = _guard(request, settings)
+    if blocked is not None:
+        return blocked
+    container = get_container()
+    checks = await config_doctor.run_checks(settings, engine=container.engine)
+    links = {
+        "im": "/admin/im",
+        "im_cred": "/admin/im",
+        "im_chat": "/admin/im",
+        "hr_im": "/admin/im",
+        "hr_mail": "/admin/email",
+        "mail_mode": "/admin/email",
+        "smtp": "/admin/email",
+        "imap": "/admin/email",
+        "inbound": "/admin/email",
+        "llm": "/admin/models",
+        "admin_pw": "/admin/system",
+        "api_token": "/admin/system",
+    }
+    rows = [
+        {"check": check, "link": links.get(check.key, "")}
+        for check in checks
+    ]
+    return _render(
+        request,
+        "setup.html",
+        page="setup",
+        rows=rows,
+        counts=config_doctor.summary(checks),
+        status=await _status_strip(container),
+    )
+
+
+@router.get("/admin/company", response_class=HTMLResponse, include_in_schema=False)
+async def company_page(
+    request: Request,
+    saved: str = "",
+    error: str = "",
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    blocked = _guard(request, settings)
+    if blocked is not None:
+        return blocked
+    container = get_container()
+    return _render(
+        request,
+        "company.html",
+        page="company",
+        company=container.company_config.company,
+        mailbox=container.company_config.mailbox,
+        schedule=container.company_config.schedule,
+        saved=saved == "1",
+        error=error,
+        status=await _status_strip(container),
+    )
+
+
+@router.post("/admin/company", response_class=HTMLResponse, include_in_schema=False)
+async def company_save(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+    services: Services = Depends(get_services),
+) -> Response:
+    blocked = _guard(request, settings)
+    if blocked is not None:
+        return blocked
+    form = await request.form()
+    payload = {
+        "company": {
+            "name": str(form.get("company_name") or "").strip(),
+            "hr_name": str(form.get("hr_name") or "").strip(),
+            "hr_title": str(form.get("hr_title") or "").strip(),
+            "hr_contact": str(form.get("hr_contact") or "").strip(),
+        },
+        "mailbox": {
+            "address": str(form.get("mailbox_address") or "").strip(),
+            "sender_name": str(form.get("sender_name") or "").strip(),
+            "interview_location": str(form.get("interview_location") or "").strip(),
+            "meeting_link": str(form.get("meeting_link") or "").strip(),
+            "reply_token_domain": str(form.get("reply_token_domain") or "").strip(),
+        },
+        "schedule": {
+            "cron": str(form.get("schedule_cron") or "0 9 * * *").strip(),
+            "timezone": str(form.get("schedule_timezone") or "Asia/Shanghai").strip(),
+            "lookback_hours": int(str(form.get("lookback_hours") or "24")),
+            "max_resumes_per_cycle": int(str(form.get("max_resumes_per_cycle") or "500")),
+        },
+    }
+    try:
+        config_admin.write_company_overlay(payload, config_path=settings.config_path)
+        await services.orchestrator.sync_config()
+    except (ConfigError, ValueError, OSError) as exc:
+        container = get_container()
+        return _render(
+            request,
+            "company.html",
+            page="company",
+            company=container.company_config.company,
+            mailbox=container.company_config.mailbox,
+            schedule=container.company_config.schedule,
+            saved=False,
+            error=f"保存失败：{exc}",
+            status=await _status_strip(container),
+        )
+    await config_service.write_audit(
+        services.session,
+        section="company",
+        keys=["company", "mailbox", "schedule"],
+        reason=str(form.get("reason") or "").strip() or "在配置台修改公司资料",
+        detail="公司/HR/邮箱/调度覆盖层已更新",
+    )
+    logger.info("admin.company_saved")
+    return RedirectResponse("/admin/company?saved=1", status_code=303)
+
+
+# --------------------------------------------------------------------------- #
+# 岗位与筛选规则
+# --------------------------------------------------------------------------- #
+@router.get("/admin/positions", response_class=HTMLResponse, include_in_schema=False)
+async def positions_page(
+    request: Request,
+    saved: str = "",
+    error: str = "",
+    code: str = "",
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    blocked = _guard(request, settings)
+    if blocked is not None:
+        return blocked
+    container = get_container()
+    rows = []
+    for department in container.company_config.departments:
+        for position in department.positions:
+            rows.append(
+                {
+                    "code": position.code,
+                    "title": position.title,
+                    "department": department.name,
+                    "headcount": position.headcount,
+                    "keywords": "、".join(position.keywords),
+                    "threshold": position.screening.threshold,
+                    "description": getattr(position, "description", ""),
+                    "screening": position.screening.model_dump(mode="json"),
+                    "active": getattr(position, "active", True),
+                }
+            )
+    focus = next((row for row in rows if row["code"] == code), None)
+    return _render(
+        request,
+        "positions.html",
+        page="positions",
+        rows=rows,
+        focus=focus,
+        saved=saved == "1",
+        error=error,
+        departments=[d.name for d in container.company_config.departments],
+        status=await _status_strip(container),
+    )
+
+
+@router.post("/admin/positions", response_class=HTMLResponse, include_in_schema=False)
+async def positions_save(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+    services: Services = Depends(get_services),
+) -> Response:
+    import json
+
+    blocked = _guard(request, settings)
+    if blocked is not None:
+        return blocked
+    form = await request.form()
+    code = str(form.get("code") or "").strip()
+    if not code:
+        return _redirect_with_error(request, "positions", "岗位 code 不能为空")
+    keywords = [
+        item.strip()
+        for item in str(form.get("keywords") or "").replace("，", ",").split(",")
+        if item.strip()
+    ]
+    try:
+        screening = json.loads(str(form.get("screening_json") or "{}"))
+        if not isinstance(screening, dict):
+            raise ValueError("筛选规则必须是 JSON 对象")
+        screening["threshold"] = float(str(form.get("threshold") or screening.get("threshold") or 60))
+        payload = {
+            "code": code,
+            "title": str(form.get("title") or "").strip(),
+            "department": str(form.get("department") or "").strip(),
+            "headcount": int(str(form.get("headcount") or "1")),
+            "description": str(form.get("description") or "").strip(),
+            "keywords": keywords,
+            "screening": screening,
+        }
+        config_admin.write_position_draft(payload, config_path=settings.config_path)
+        await services.orchestrator.sync_config()
+    except (ValueError, ConfigError, OSError) as exc:
+        return _redirect_with_error(request, "positions", f"保存失败：{exc}")
+
+    await config_service.write_audit(
+        services.session,
+        section="positions",
+        keys=[code],
+        reason=str(form.get("reason") or "").strip() or "在配置台修改岗位与筛选规则",
+        detail=f"岗位 {code}（{payload['title']}）已更新",
+    )
+    return RedirectResponse(f"/admin/positions?saved=1&code={code}", status_code=303)
 
 
 @router.post("/admin/departments/unbind", response_class=HTMLResponse, include_in_schema=False)
@@ -558,8 +852,8 @@ async def org_draft_delete(
 _CONN_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
     (
         "im",
-        "用哪个 IM 平台",
-        (("IM_CHANNEL", "渠道（feishu / dingtalk，改完重启才彻底生效）"),),
+        "用哪个办公软件",
+        (("IM_CHANNEL", "渠道（feishu / dingtalk / email；改完重启才彻底生效）"),),
     ),
     (
         "feishu",
@@ -569,6 +863,10 @@ _CONN_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("FEISHU_APP_ID", "App ID"),
             ("FEISHU_APP_SECRET", "App Secret"),
             ("FEISHU_CHAT_ID", "群 chat_id（oc_ 开头）"),
+            ("FEISHU_HR_CHAT_ID", "HR 协调群 chat_id（留空退回群 chat_id）"),
+            ("FEISHU_PUSH_TARGET", "推送目标（group / user）"),
+            ("FEISHU_MENTION_OPEN_IDS", "群消息 @ 谁（open_id，逗号分隔）"),
+            ("FEISHU_WEBHOOK_URL", "群机器人 webhook（可选）"),
             ("FEISHU_VERIFY_MODE", "回调校验（auto / strict / off）"),
             ("FEISHU_VERIFICATION_TOKEN", "Verification Token"),
             ("FEISHU_ENCRYPT_KEY", "Encrypt Key"),
@@ -582,8 +880,12 @@ _CONN_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("DINGTALK_MODE", "模式（live / mock）"),
             ("DINGTALK_APP_KEY", "Client ID / AppKey"),
             ("DINGTALK_APP_SECRET", "Client Secret"),
-            ("DINGTALK_ROBOT_CODE", "RobotCode（留空 = 用 Client ID）"),
-            ("DINGTALK_CHAT_ID", "群会话 ID（openConversationId）"),
+            ("DINGTALK_CLIENT_ID", "Stream Client ID（留空 = AppKey）"),
+            ("DINGTALK_ROBOT_CODE", "RobotCode（留空 = Client ID）"),
+            ("DINGTALK_CHAT_ID", "默认群会话 ID（openConversationId）"),
+            ("DINGTALK_HR_CHAT_ID", "HR 协调群 ID（留空退回默认群）"),
+            ("DINGTALK_PUSH_TARGET", "推送目标（group / user）"),
+            ("DINGTALK_MENTION_USER_IDS", "群消息 @ 谁（userId，逗号分隔）"),
             ("HR_DINGTALK_USER_ID", "HR 的 userId（审批人身份）"),
         ),
     ),
@@ -592,7 +894,15 @@ _CONN_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
         "邮箱",
         (
             ("MAIL_MODE", "模式（live / mock / off）"),
+            ("MAIL_PROVIDER", "出站通道（smtp / resend）"),
+            ("MAIL_INBOUND_PROVIDER", "入站通道（imap / resend）"),
             ("HR_MAILBOX", "HR 邮箱（收简历 + 审批人身份）"),
+            ("HR_SENDER_NAME", "发件人显示名"),
+            ("MAIL_ALLOWED_DOMAINS", "允许的主管/HR 邮箱域名（逗号分隔，留空不限制）"),
+            ("RESEND_API_KEY", "Resend API Key"),
+            ("RESEND_WEBHOOK_SECRET", "Resend Webhook 签名密钥"),
+            ("RESEND_FROM", "Resend 发件地址（已验证域名）"),
+            ("RESEND_RETRY_SECONDS", "Resend 事件重试间隔（秒）"),
             ("SMTP_HOST", "SMTP 主机"),
             ("SMTP_PORT", "SMTP 端口"),
             ("SMTP_USER", "SMTP 账号"),
@@ -611,7 +921,10 @@ _SECRET_KEYS = {
     "FEISHU_APP_SECRET",
     "FEISHU_ENCRYPT_KEY",
     "FEISHU_VERIFICATION_TOKEN",
+    "FEISHU_WEBHOOK_URL",
     "DINGTALK_APP_SECRET",
+    "RESEND_API_KEY",
+    "RESEND_WEBHOOK_SECRET",
     "SMTP_PASSWORD",
     "IMAP_PASSWORD",
 }
@@ -619,11 +932,15 @@ _SECRET_KEYS = {
 _INT_KEYS = {"SMTP_PORT", "IMAP_PORT", "INBOUND_POLL_SECONDS"}
 
 _ENUM_KEYS = {
-    "IM_CHANNEL": ("feishu", "dingtalk"),
+    "IM_CHANNEL": ("feishu", "dingtalk", "email"),
     "FEISHU_MODE": ("live", "mock"),
     "DINGTALK_MODE": ("live", "mock"),
     "MAIL_MODE": ("live", "mock", "off"),
+    "MAIL_PROVIDER": ("smtp", "resend"),
+    "MAIL_INBOUND_PROVIDER": ("imap", "resend"),
     "FEISHU_VERIFY_MODE": ("auto", "strict", "off"),
+    "FEISHU_PUSH_TARGET": ("group", "user"),
+    "DINGTALK_PUSH_TARGET": ("group", "user"),
 }
 
 _TRUE_TEXT = ("1", "true", "yes", "on", "y")
@@ -705,6 +1022,8 @@ async def _render_conn(
     test_kind: str = "",
     test_ok: bool | None = None,
     test_detail: str = "",
+    preview: list[str] | None = None,
+    pending_token: str = "",
 ) -> HTMLResponse:
     """渲染连接页。
 
@@ -730,6 +1049,8 @@ async def _render_conn(
         settings=settings,
         status=await _status_strip(get_container()),
         legacy_keys=config_admin.detect_legacy_keys(),
+        preview=preview or [],
+        pending_token=pending_token,
     )
 
 
@@ -784,13 +1105,26 @@ def _only_from_path(path: str) -> str:
 @router.post("/admin/conn", response_class=HTMLResponse, include_in_schema=False)
 @router.post("/admin/im", response_class=HTMLResponse, include_in_schema=False)
 @router.post("/admin/email", response_class=HTMLResponse, include_in_schema=False)
-async def conn_save(request: Request, settings: Settings = Depends(get_settings_dep)) -> Response:
+async def conn_save(
+    request: Request,
+    background: BackgroundTasks,
+    settings: Settings = Depends(get_settings_dep),
+    services: Services = Depends(get_services),
+) -> Response:
     if not auth.is_configured(settings):
         return _render(request, "setup_required.html", page="login")
     if not _logged_in(request, settings):
         return RedirectResponse("/admin/login", status_code=303)
 
     only = _only_from_path(request.url.path)
+    section = {"im": "im", "email": "email"}.get(only, "conn")
+    settings = config_service.disk_settings(settings)
+
+    # 第二步：确认落盘（和模型/系统参数共用同一条保存管线）。
+    applied = await _apply_pending(request, settings, services, background, section=section)
+    if applied is not None:
+        return applied
+
     form = await request.form()
     updates, errors = _conn_collect(form, settings)
     if errors:
@@ -801,20 +1135,23 @@ async def conn_save(request: Request, settings: Settings = Depends(get_settings_
     if mail_mode != "off" and mailbox and "@" not in mailbox:
         return await _render_conn(request, settings, only=only, error=f"HR 邮箱格式不对：{mailbox}")
 
-    try:
-        report = config_admin.write_env(updates)
-    except OSError as exc:
-        logger.error("admin.conn_write_failed", extra={"error": str(exc)})
-        return await _render_conn(request, settings, only=only, error=f"写入 .env 失败：{exc}")
+    changes = config_service.preview(section, updates, settings)
+    if not changes:
+        return RedirectResponse(f"{request.url.path}?saved=1", status_code=303)
 
-    # 连接层的东西（SMTP/IMAP/IM 客户端）都是在容器构造时抄了一份配置，
-    # 不重建容器就会出现「页面显示改了、实际还在用旧值」。
-    await reload_container()
-    logger.info(
-        "admin.conn_saved",
-        extra={"changed": report.changed, "count": len([c for c in report.changes if c.visible])},
+    token = config_service.PENDING.put(
+        config_service.PendingChange(
+            section=section,
+            updates=updates,
+            reason=str(form.get("reason") or "").strip() or "在配置台修改连接配置",
+            base_rev=config_service.section_rev(settings),
+            actor="admin",
+            ip=_client_ip(request),
+        )
     )
-    return RedirectResponse(f"{request.url.path}?saved=1", status_code=303)
+    return await _render_conn(
+        request, settings, only=only, preview=changes, pending_token=token
+    )
 
 
 @router.post("/admin/conn/test", response_class=HTMLResponse, include_in_schema=False)

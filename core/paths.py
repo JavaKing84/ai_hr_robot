@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from config.settings import BASE_DIR
 
@@ -28,7 +28,10 @@ def resolve_resume_path(raw: str | None) -> Path | None:
         return direct
 
     # 回落到仓库内的 var/resumes/<文件名>（原件被搬过家 / 只存了文件名）
-    fallback = BASE_DIR / "var" / "resumes" / path.name
+    # Windows 绝对路径在 Linux 上会被 Path 当成"含反斜杠的相对路径"，
+    # path.name 会得到整串；这里用 PureWindowsPath 取真正的文件名。
+    name = PureWindowsPath(text).name if "\\" in text else path.name
+    fallback = BASE_DIR / "var" / "resumes" / name
     if fallback.exists():
         return fallback
 

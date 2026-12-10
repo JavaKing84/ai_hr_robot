@@ -217,7 +217,7 @@ def build_scheduler(container: Container) -> AsyncIOScheduler:
         misfire_grace_time=3600,
     )
 
-    if settings.inbound_poll_seconds > 0:
+    if settings.inbound_poll_seconds > 0 and settings.mail_inbound_provider == "imap":
         scheduler.add_job(
             poll_inbound_job,
             IntervalTrigger(seconds=settings.inbound_poll_seconds, timezone=settings.timezone),
@@ -230,9 +230,23 @@ def build_scheduler(container: Container) -> AsyncIOScheduler:
             misfire_grace_time=60,
         )
 
-    # IM_CHANNEL=dingtalk 时不再轮询飞书：那边没有可拉的群，且钉钉走 Stream 长连接
-    # （Step 2 接上），这里注册了只会空转并刷日志。
-    if settings.feishu_poll_seconds > 0 and not settings.im_is_dingtalk:
+    if settings.mail_inbound_provider == "resend" and settings.resend_retry_seconds > 0:
+        from service.resend_inbound import process_pending_events
+
+        scheduler.add_job(
+            process_pending_events,
+            IntervalTrigger(seconds=settings.resend_retry_seconds, timezone=settings.timezone),
+            args=[container],
+            id="resend_inbound_retry",
+            name="Resend 入站事件重试",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=60,
+        )
+
+    # IM_CHANNEL=email 是纯邮件模式：既不拉飞书群，也不建钉钉 Stream。
+    if settings.feishu_poll_seconds > 0 and settings.im_is_feishu:
         scheduler.add_job(
             poll_feishu_job,
             IntervalTrigger(seconds=settings.feishu_poll_seconds, timezone=settings.timezone),
@@ -286,11 +300,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await record_loaded(container)
 
     # 渠道切换与绑定投影全局只做一次：状态一致时不再重写全部主管。
-    await ensure_active_channel(
-        container,
-        settings.chat_channel,
-        allow_switch=settings.allow_im_channel_switch or not settings.is_production,
-    )
+    # 纯邮件模式没有 IM 渠道，不能把现有的飞书/钉钉绑定投影清空。
+    if settings.im_enabled:
+        await ensure_active_channel(
+            container,
+            settings.chat_channel,
+            allow_switch=settings.allow_im_channel_switch or not settings.is_production,
+        )
 
     if not (settings.api_token or "").strip():
         if settings.is_production:

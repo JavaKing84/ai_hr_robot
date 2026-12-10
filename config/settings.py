@@ -111,10 +111,10 @@ class Settings(BaseSettings):
     var_dir: Path = BASE_DIR / "var"
 
     # ---------- IM 通道 ----------
-    #: 用哪个 IM 平台对接业务：feishu = 现有飞书链路；dingtalk = 钉钉。
-    #: 本期只做**单平台切换**（同一时间只有一个 IM 在线），业务层不感知差异——
-    #: 入站统一成 InboundMessage，出站只依赖固定的几个方法名。
-    im_channel: Literal["feishu", "dingtalk"] = "feishu"
+    #: 用哪个 IM 平台对接业务：feishu = 飞书；dingtalk = 钉钉；
+    #: email = 纯邮件模式（不连接任何 IM，所有通知与审批走邮箱）。
+    #: 本期仍是**单平台**（同一时间只有一个在线），业务层不感知差异。
+    im_channel: Literal["feishu", "dingtalk", "email"] = "feishu"
     #: 允许启动时把数据库里的渠道状态切到当前 ``IM_CHANNEL``。
     #: 默认 false：多副本部署时，配错 env 的副本会直接拒绝启动，而不是悄悄改全库绑定。
     #: 正式切换平台时临时设为 true，启动一次完成投影后移除。
@@ -222,6 +222,17 @@ class Settings(BaseSettings):
 
     # 邮件
     mail_mode: Literal["mock", "live", "off"] = "mock"
+    #: 出站通道：smtp = 现有 SMTP；resend = Resend HTTP API。入站仍由 IMAP 或 Resend webhook 决定。
+    mail_provider: Literal["smtp", "resend"] = "smtp"
+    #: 入站通道：imap = 现有轮询；resend = Resend Receiving webhook。
+    mail_inbound_provider: Literal["imap", "resend"] = "imap"
+    resend_api_key: str = ""
+    resend_webhook_secret: str = ""
+    resend_api_base: str = "https://api.resend.com"
+    #: Resend 出站发件地址；留空用 HR_MAILBOX。必须是 Resend 已验证域名下的地址。
+    resend_from: str = ""
+    #: 未处理 webhook 的重试扫描间隔（秒）；0 = 关闭。
+    resend_retry_seconds: int = 30
     hr_mailbox: str = "hr@example.com"
     hr_sender_name: str = "星野科技 HR"
     smtp_host: str = ""
@@ -237,6 +248,9 @@ class Settings(BaseSettings):
     imap_password: str = ""
     imap_inbox: str = "INBOX"
     imap_poll_limit: int = 30
+    #: 允许发件人使用的公司邮箱域名（逗号分隔）。留空 = 不按域名限制。
+    #: 只用于「主管/HR 指令」的身份前置过滤，不能替代 HR 二次确认。
+    mail_allowed_domains: str = ""
 
     # 调度
     scheduler_enabled: bool = True
@@ -382,6 +396,14 @@ class Settings(BaseSettings):
         return self.mail_mode == "live"
 
     @property
+    def resend_from_address(self) -> str:
+        return (self.resend_from or self.hr_mailbox or "").strip()
+
+    @property
+    def resend_configured(self) -> bool:
+        return bool((self.resend_api_key or "").strip())
+
+    @property
     def feishu_live(self) -> bool:
         return self.feishu_mode == "live"
 
@@ -397,13 +419,34 @@ class Settings(BaseSettings):
 
     @property
     def im_is_feishu(self) -> bool:
-        """当前 IM 通道是不是飞书。
-
-        ``api/v1/feishu.py`` 的 webhook 入口用它挡「切到钉钉后飞书后台还在投递」
-        的情况。``im_channel`` 是 ``Literal``，两个判定互补，不会同时为真，
-        也不会同时为假。
-        """
+        """当前 IM 通道是不是飞书。"""
         return self.im_channel == "feishu"
+
+    @property
+    def im_enabled(self) -> bool:
+        """当前是否启用 IM。``email`` 是纯邮件模式，不应再调 IM 客户端。"""
+        return self.im_channel in ("feishu", "dingtalk")
+
+    @property
+    def mail_allowed_domain_list(self) -> list[str]:
+        """``MAIL_ALLOWED_DOMAINS`` 解析成小写域名列表（去空、去 @）。"""
+        out: list[str] = []
+        for raw in (self.mail_allowed_domains or "").split(","):
+            value = raw.strip().lower().lstrip("@")
+            if value and value not in out:
+                out.append(value)
+        return out
+
+    def email_domain_allowed(self, address: str) -> bool:
+        """发件邮箱是否在公司允许的域名内；未配置白名单时一律放行。"""
+        domains = self.mail_allowed_domain_list
+        if not domains:
+            return True
+        value = (address or "").strip().lower()
+        if "@" not in value:
+            return False
+        domain = value.rsplit("@", 1)[1]
+        return any(domain == item or domain.endswith("." + item) for item in domains)
 
     @property
     def dingtalk_client_id_value(self) -> str:
@@ -437,6 +480,8 @@ class Settings(BaseSettings):
     @property
     def default_chat_id(self) -> str:
         """当前渠道的默认群会话 ID（文件没有专属群时发这里）。"""
+        if self.im_channel == "email":
+            return ""
         if self.im_is_dingtalk:
             return (self.dingtalk_chat_id or "").strip()
         return (self.feishu_chat_id or "").strip()
@@ -448,6 +493,8 @@ class Settings(BaseSettings):
         钉钉第一版单群部署：``DINGTALK_HR_CHAT_ID`` 留空时回退到 ``DINGTALK_CHAT_ID``，
         两者都空则返回空串，由调用方回退到「全局群 / 单聊」，行为与飞书少配 HR 群时一致。
         """
+        if self.im_channel == "email":
+            return ""
         if self.im_is_dingtalk:
             return (self.dingtalk_hr_chat_id or self.dingtalk_chat_id or "").strip()
         return (self.feishu_hr_chat_id or "").strip()
@@ -459,11 +506,13 @@ class Settings(BaseSettings):
         和 ``im_channel`` 的区别：这里只用于留痕与幂等键，取值与
         ``schema.message.ChannelName`` 保持一致。
         """
-        return "dingtalk" if self.im_is_dingtalk else "feishu"
+        return "dingtalk" if self.im_is_dingtalk else self.im_channel
 
     @property
     def hr_im_user_id(self) -> str:
-        """当前 IM 渠道下 HR 的外部账号。"""
+        """当前 IM 渠道下 HR 的外部账号；纯邮件模式返回空串。"""
+        if not self.im_enabled:
+            return ""
         value = self.hr_dingtalk_user_id if self.im_is_dingtalk else self.hr_feishu_open_id
         return (value or "").strip()
 
@@ -518,6 +567,8 @@ class Settings(BaseSettings):
         config = CompanyConfig.model_validate(raw)
         # 先并部门草稿，再并岗位草稿：新部门里的岗位要先有归属，后面的岗位覆盖
         # 才能找到目标部门。
+        # 先合并公司覆盖层，再并部门草稿、岗位草稿。
+        _merge_company_overlay(config, self.config_path.parent / "company.d")
         _merge_draft_departments(config, self.config_path.parent / "departments.d")
         _merge_draft_positions(config, self.config_path.parent / "positions.d")
         return config
@@ -600,6 +651,37 @@ def _merge_draft_positions(config: CompanyConfig, draft_dir: Path) -> None:
                 # 也避免遍历时为「当前部门」和「旧部门」是同一个对象而漏摘。
                 other.positions = kept
         department.positions.append(position)
+
+
+def _merge_company_overlay(config: CompanyConfig, draft_dir: Path) -> None:
+    """把 ``company.d/company.yaml`` 覆盖到公司/邮箱/调度信息上。
+
+    配置台修改公司资料时不动 ``positions.yaml``（那是 HR 手工维护的主文件），
+    只写一个运行期覆盖层；没有这个文件时完全沿用主配置。
+    """
+    path = draft_dir / "company.yaml"
+    if not path.exists():
+        return
+    try:
+        payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001 - 覆盖层坏掉不影响主配置
+        logger.warning("config.company_overlay_invalid", extra={"path": str(path)})
+        return
+    from schema.config import CompanyInfo, MailboxConfig, ScheduleConfig
+
+    for key, model in (
+        ("company", CompanyInfo),
+        ("mailbox", MailboxConfig),
+        ("schedule", ScheduleConfig),
+    ):
+        if isinstance(payload.get(key), dict):
+            try:
+                setattr(config, key, model.model_validate(payload[key]))
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "config.company_overlay_field_invalid",
+                    extra={"path": str(path), "field": key},
+                )
 
 
 @lru_cache(maxsize=1)

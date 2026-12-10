@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% set is_im = only != 'email' %}
 {% set is_mail = only != 'im' %}
-{% block title %}{{ '即时消息' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
+{% block title %}{{ '办公软件配置' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
 
-{% block page_title %}{{ '即时消息' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
+{% block page_title %}{{ '办公软件配置' if only == 'im' else ('邮箱' if only == 'email' else '连接与凭证') }}{% endblock %}
 {% block page_desc %}
   {% if only == 'im' %}
     飞书 / 钉钉的凭证都在这里。两个平台可以都填，真正生效的只有「主通知平台」那一套。
@@ -16,9 +16,13 @@
 {% endblock %}
 {% block page_actions %}
   {% if is_im %}
+  {% if settings.im_channel == 'email' %}
+  <button class="btn" type="button" disabled title="纯邮件模式没有 IM 通道">纯邮件模式无需测试 IM</button>
+  {% else %}
   <button class="btn" type="submit" form="test-im">
-    <svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>测 IM 通道
+    <svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>测办公软件通道
   </button>
+  {% endif %}
   {% endif %}
   {% if is_mail %}
   <button class="btn" type="submit" form="test-mail">
@@ -58,6 +62,26 @@
   {% endif %}
 {% endif %}
 
+{% if preview %}
+<div class="card">
+  <div class="card-h"><h2>确认保存</h2><span class="note">预演结果 · 5 分钟内有效</span></div>
+  <div class="card-p">
+    <ul>
+      {% for line in preview %}<li>{{ line }}</li>{% endfor %}
+    </ul>
+    <form method="post" action="{{ form_action }}">
+      <input type="hidden" name="pending_token" value="{{ pending_token }}">
+      <input type="hidden" name="reason" value="在配置台修改连接配置">
+      <div class="drawer-acts">
+        <button class="btn primary" type="submit">确认落盘</button>
+        <a class="btn" href="{{ form_action }}">取消</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if not preview %}
 <form method="post" action="{{ form_action }}" id="conn-form">
   {% if is_im %}
   {# ---------- 主通知平台 ---------- #}
@@ -75,8 +99,8 @@
         <label class="pick {{ 'on' if f.value == opt else '' }}{{ ' off' if f.locked else '' }}">
           <input type="radio" name="{{ f.key }}" value="{{ opt }}"
                  {{ 'checked' if f.value == opt else '' }}{{ ' disabled' if f.locked else '' }}>
-          <span class="pickb">{{ '飞书' if opt == 'feishu' else '钉钉' }}</span>
-          <span class="pickd">{{ '群机器人 + 应用身份，能发文件' if opt == 'feishu' else 'Stream 长连接，免公网回调' }}</span>
+          <span class="pickb">{{ {'feishu': '飞书', 'dingtalk': '钉钉', 'email': '纯邮件'}.get(opt, opt) }}</span>
+          <span class="pickd">{{ {'feishu': '群机器人 + 应用身份，能发文件', 'dingtalk': 'Stream 长连接，免公网回调', 'email': '不连 IM，通知与审批全走邮箱'}.get(opt, '') }}</span>
         </label>
         {% endfor %}
       </div>
@@ -217,6 +241,7 @@
     </div>
   </div>
 </form>
+{% endif %}
 
 <script>
 (function () {
@@ -238,8 +263,9 @@
   radios.forEach(function (radio) {
     radio.addEventListener('click', function () {
       if (radio.value === current) return;
-      var from = current === 'feishu' ? '飞书' : '钉钉';
-      var to = radio.value === 'feishu' ? '飞书' : '钉钉';
+      var names = {feishu: '飞书', dingtalk: '钉钉', email: '纯邮件'};
+      var from = names[current] || current;
+      var to = names[radio.value] || radio.value;
       var ok = confirm('把主通知平台从「' + from + '」换成「' + to + '」？\n'
         + '保存后所有消息改走新平台；长连接进程需要重启才会连新平台。');
       if (!ok) {

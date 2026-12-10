@@ -35,7 +35,12 @@ ocr = ["unstructured[pdf,docx]>=0.14"]
 
 # 开发依赖放 dev 组：uv sync 默认就装，生产用 --no-dev 跳过
 [dependency-groups]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "pytest-timeout>=2.3",
+    "ruff>=0.6",
+]
 
 [tool.uv]
 # 本项目是「应用」不是「库」：uv 只需要装依赖，不要尝试把仓库打成 wheel
@@ -44,3 +49,15 @@ package = false
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# FastAPI 的 Depends/File 就是写在参数默认值里的；B008 对这套框架是噪音。
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试文件允许长断言与本地 import（大量既有用例如此）
+"tests/*" = ["E501"]

@@ -18,11 +18,11 @@ JSON 列还是 ``json``、时间列还是 ``timestamp``、唯一索引根本没�
 ----
 本机 → 云：:
 
-    python scripts/sync_db.py --target postgresql://admin:PASS@10.191.44.66:15432/hr_ai_robot
+    python scripts/sync_db.py --target postgresql://admin:PASS@pg.example.internal:5432/hr_ai_robot
 
 云端还是空库、要把本机数据也带过去：:
 
-    python scripts/sync_db.py --target postgresql://admin:PASS@10.191.44.66:15432/hr_ai_robot \\
+    python scripts/sync_db.py --target postgresql://admin:PASS@pg.example.internal:5432/hr_ai_robot \\
         --copy-data --yes
 
 只体检不动手（给同事交接时先看一眼现状）::
@@ -614,7 +614,7 @@ def main() -> int:
     parser.add_argument(
         "--target",
         required=True,
-        help="目标库连接串，如 postgresql://admin:pass@10.191.44.66:15432/hr_ai_robot",
+        help="目标库连接串，如 postgresql://admin:pass@pg.example.internal:5432/hr_ai_robot",
     )
     parser.add_argument("--source", help="源库连接串（仅 --copy-data 用；默认取 .env）")
     parser.add_argument("--check", action="store_true", help="只体检，不做任何改动")

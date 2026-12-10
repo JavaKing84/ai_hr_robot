@@ -24,3 +24,5 @@ config/positions.d/_pending/
 # 配置台生成的部门草稿（/admin 部门页「保存草稿」的产物）：属于运行期状态，不进版本库。
 # 它是覆盖层，删掉就等于恢复 positions.yaml 里的原生主管配置。
 config/departments.d/
+# 公司/HR/邮箱/调度的覆盖层（配置台「公司与邮箱」页生成），同样属于运行期状态。
+config/company.d/

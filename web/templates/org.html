@@ -36,6 +36,50 @@
 {% set short_state = {'approved': '已同意', 'pending': '待确认', 'unbound': '未绑定'} %}
 {% set badge_state = {'approved': 'ok', 'pending': 'warn', 'unbound': 'fail'} %}
 
+<details class="card" id="newdept">
+  <summary class="card-h" style="cursor:pointer">
+    <h2>+ 新增部门</h2>
+    <span class="note">部门名会写入 departments.d 草稿，保存后立即重载</span>
+  </summary>
+  <form method="post" action="/admin/org/new" class="editform" style="padding:16px 18px">
+    <div class="f">
+      <label>部门名称 <span class="req">*</span></label>
+      <input type="text" name="dept_name" placeholder="例如：产品部" maxlength="64" required>
+    </div>
+    <div class="f">
+      <label>主管姓名 <span class="req">*</span></label>
+      <input type="text" name="sup_name" placeholder="例如：李娜" maxlength="64" required>
+    </div>
+    <div class="f">
+      <label>称呼</label>
+      <input type="text" name="sup_title" placeholder="李总" maxlength="32">
+    </div>
+    <div class="f">
+      <label>邮箱（简历包抄送）</label>
+      <input type="text" name="sup_email" placeholder="lina@example.com">
+    </div>
+    <div class="f">
+      <label>飞书 open_id</label>
+      <input type="text" class="mono" name="sup_open_id" placeholder="ou_ 开头，可留空">
+    </div>
+    <div class="f">
+      <label>钉钉 userId</label>
+      <input type="text" class="mono" name="sup_dingtalk_id" placeholder="纯数字/工号，可留空">
+    </div>
+    <div class="f">
+      <label>飞书部门群 ID</label>
+      <input type="text" class="mono" name="sup_feishu_group" placeholder="oc_ 开头，可留空">
+    </div>
+    <div class="f">
+      <label>钉钉部门群 ID</label>
+      <input type="text" class="mono" name="sup_dingtalk_group" placeholder="openConversationId，可留空">
+    </div>
+    <div class="drawer-acts">
+      <button class="btn primary" type="submit">创建部门</button>
+    </div>
+  </form>
+</details>
+
 <div class="card">
   <div class="card-h">
     <h2>部门列表</h2>
@@ -73,8 +117,8 @@
         </td>
         <td>
           <span class="supname">{{ row.supervisor.name or '—' }}</span>
-          {% if not row.supervisor.feishu_open_id %}
-          <span class="tag warn" title="没有预置 IM 账号：主管自己在群里说「绑定{{ row.name }}」即可认领">留空待认领</span>
+          {% if not row.supervisor.feishu_open_id and not row.supervisor.dingtalk_user_id %}
+          <span class="tag warn" title="没有预置平台账号：主管自己在群里说「绑定{{ row.name }}」即可认领">留空待认领</span>
           {% endif %}
         </td>
         <td>
@@ -83,8 +127,8 @@
           {% else %}
           <div class="mail muted">不抄送</div>
           {% endif %}
-          {% if not row.supervisor.feishu_open_id %}
-          <div class="tagline">ID 未填</div>
+          {% if not row.supervisor.feishu_open_id and not row.supervisor.dingtalk_user_id %}
+          <div class="tagline">平台 ID 未填</div>
           {% endif %}
         </td>
         <td>
@@ -158,16 +202,34 @@
 
       <div class="f">
         <label>
-          {{ '钉钉 userid' if row.channel == 'dingtalk' else '飞书 open_id' }}
-          {% if not row.supervisor.feishu_open_id %}<span class="tag warn">留空待认领</span>{% endif %}
+          飞书 open_id
+          {% if not row.supervisor.feishu_open_id and not row.supervisor.dingtalk_user_id %}<span class="tag warn">留空待认领</span>{% endif %}
         </label>
         <input type="text" class="mono" name="sup_open_id" value="{{ row.supervisor.feishu_open_id }}"
-               placeholder="{{ '钉钉 userid，留空让他自助认领' if row.channel == 'dingtalk' else 'ou_ 开头，留空让他自助认领' }}">
+               placeholder="ou_ 开头，留空让他自助认领">
+      </div>
+
+      <div class="f">
+        <label>钉钉 userId</label>
+        <input type="text" class="mono" name="sup_dingtalk_id" value="{{ row.supervisor.dingtalk_user_id }}"
+               placeholder="企业内 userId / 工号，纯数字也可以">
+      </div>
+
+      <div class="f">
+        <label>飞书部门群 ID</label>
+        <input type="text" class="mono" name="sup_feishu_group" value="{{ row.supervisor.feishu_chat_id }}"
+               placeholder="oc_ 开头；留空则等主管绑定时学习">
+      </div>
+
+      <div class="f">
+        <label>钉钉部门群 ID</label>
+        <input type="text" class="mono" name="sup_dingtalk_group" value="{{ row.supervisor.dingtalk_chat_id }}"
+               placeholder="openConversationId；留空则等主管绑定时学习">
       </div>
 
       <div class="idhint">
         主管 ID 不知道就先留空。留空不影响跑——主管在群里说一句「绑定某某部」就能自己认领，再由 HR 确认。
-        从别的应用抄来的 ID 是废值，填错比留空更麻烦。
+        飞书和钉钉是两套 ID，分开填；填错比留空更麻烦。
       </div>
 
       <input type="hidden" name="dept" value="{{ row.name }}">
@@ -214,10 +276,10 @@
         <span class="v">{{ row.in_flight }} 份</span>
       </div>
 
-      <div class="rotip">换群只能「先解绑 → 让主管在新群里重新绑定」。群号由 IM 事件写入，页面上改不了。</div>
+      <div class="rotip">部门群可在此预置；主管自助绑定时会覆盖为实际群。解绑会清掉运行期绑定，预置值保留。</div>
 
-      {% if row.state != 'approved' %}
-      <div class="alert">主管还没绑定 IM 账号，<b>简历包不会派出</b>。</div>
+      {% if row.state != 'approved' and not row.chat_id %}
+      <div class="alert">主管还没绑定账号，也没有预置部门群，<b>简历包不会派出</b>。</div>
       {% endif %}
     </div>
   </div>

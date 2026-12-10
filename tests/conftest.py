@@ -56,6 +56,7 @@ from core.db import (
     derive_test_database_url,
     ensure_database_exists,
     init_models,
+    is_local_host,
     prefer_local_test_target,
     truncate_all_tables,
 )
@@ -110,6 +111,13 @@ def _resolve_test_database_url() -> str:
     url, reason = prefer_local_test_target(derived)
     if url != derived:
         print(f"\n[conftest] 测试库：{reason} → {_mask(url)}", flush=True)
+        return url
+
+    # 目标本来就是本机：直接放行。旧实现只判断 "url 是否被替换"，于是
+    # 本机 URL 也会掉进下面的"共享服务器"分支，TEST_REQUIRE_LOCAL=1 时误退出。
+    from sqlalchemy.engine import make_url
+
+    if is_local_host(make_url(url).host):
         return url
 
     # 第三道防线：确实要落在远程时，把风险打印出来，不静默。

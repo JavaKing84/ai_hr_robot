@@ -154,7 +154,7 @@ class InboundEmailService:
             )
 
         # 自投回流：机器人自己发出的邮件又回到了收件箱。
-        # 演示环境里主管邮箱就是 HR 邮箱（18786112948@163.com），简历包发出去会绕回同一个 INBOX；
+        # 演示环境里主管邮箱就是 HR 邮箱（supervisor@example.com），简历包发出去会绕回同一个 INBOX；
         # 不挡的话它会被当成「主管说了句话」，每次发包都自问自答一次，还会重复登记一条线程。
         if await self.messages.find_sent_by_message_id(email.message_id) is not None:
             logger.info(

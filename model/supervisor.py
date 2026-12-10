@@ -41,18 +41,44 @@ class Supervisor(TimestampMixin, Base):
     feishu_open_id: Mapped[str | None] = mapped_column(
         String(128), unique=True, index=True, nullable=True
     )
-    #: 自助绑定拿到的 open_id（可空、唯一）。优先级高于 feishu_open_id。
+    #: 配置里预置的钉钉 userId（可空）。钉钉 userId 通常为数字/工号，不能套用 ou_ 校验。
+    dingtalk_user_id: Mapped[str | None] = mapped_column(
+        String(128), index=True, nullable=True
+    )
+    #: 自助绑定拿到的平台 ID（渠道无关；具体是 open_id 还是 userId 由绑定渠道决定）。
     bound_open_id: Mapped[str | None] = mapped_column(
         String(128), unique=True, index=True, nullable=True
     )
     #: 绑定时所在群。切到「私聊推送」（FEISHU_PUSH_TARGET=user）后发文件仍需要 chat_id。
     chat_id: Mapped[str] = mapped_column(String(128), default="")
+    #: IT 预置的部门群：飞书 oc_xxx / 钉钉 openConversationId。
+    feishu_chat_id: Mapped[str] = mapped_column(String(128), default="")
+    dingtalk_chat_id: Mapped[str] = mapped_column(String(128), default="")
     email: Mapped[str] = mapped_column(String(255), default="")
 
     @property
     def effective_open_id(self) -> str:
-        """真正该发到哪个 open_id：自助绑定优先，配置值兜底。"""
-        return (self.bound_open_id or self.feishu_open_id or "").strip()
+        """真正该发到哪个平台 ID：自助绑定优先，配置值兜底。
+
+        兼容旧行为：飞书字段优先；只有飞书为空时才回落到钉钉 userId。
+        钉钉专用路径应使用 :meth:`effective_user_id`，避免两个平台都预置时选错。
+        """
+        return (self.bound_open_id or self.feishu_open_id or self.dingtalk_user_id or "").strip()
+
+    def effective_user_id(self, channel: str) -> str:
+        """按当前渠道返回应发送的平台 ID：自助绑定优先，再取该渠道的预置值。"""
+        bound = (self.bound_open_id or "").strip()
+        if bound:
+            return bound
+        if (channel or "").lower() == "dingtalk":
+            return (self.dingtalk_user_id or "").strip()
+        return (self.feishu_open_id or "").strip()
+
+    def preset_chat_id(self, channel: str) -> str:
+        """IT 预置的部门群 ID（不包含运行期绑定值）。"""
+        if (channel or "").lower() == "dingtalk":
+            return (self.dingtalk_chat_id or "").strip()
+        return (self.feishu_chat_id or "").strip()
 
     @property
     def is_bound(self) -> bool:
@@ -76,7 +102,7 @@ def supervisor_from_position(position: "Position") -> "Supervisor | None":
     """
     if position is None:  # pragma: no cover - 防御
         return None
-    if not position.supervisor_email and not position.supervisor_open_id:
+    if not position.supervisor_email and not position.supervisor_open_id and not position.supervisor_dingtalk_id:
         return None
     return Supervisor(
         name=position.supervisor_name or "主管",
@@ -84,6 +110,7 @@ def supervisor_from_position(position: "Position") -> "Supervisor | None":
         department=position.department or "",
         code=position.department or "",
         feishu_open_id=position.supervisor_open_id or None,
+        dingtalk_user_id=position.supervisor_dingtalk_id or None,
         email=position.supervisor_email or "",
     )
 

@@ -31,6 +31,9 @@ logger = get_logger(__name__)
 SECTION_TITLES: dict[str, str] = {
     "models": "大模型配置",
     "system": "系统参数",
+    "im": "办公软件配置",
+    "email": "邮箱配置",
+    "conn": "连接与凭证",
 }
 
 #: 每个 section 允许写哪些键。**白名单是硬边界**：不在表里的键，
@@ -38,6 +41,9 @@ SECTION_TITLES: dict[str, str] = {
 SECTION_KEYS: dict[str, tuple[str, ...]] = {
     "models": ("LLM_PROVIDERS", "LLM_MODE"),
     "system": tuple(item.key for item in config_validate.SYSTEM_FIELDS),
+    "im": tuple(item.key for item in config_validate.IM_FIELDS),
+    "email": tuple(item.key for item in config_validate.EMAIL_FIELDS),
+    "conn": tuple(item.key for item in (*config_validate.IM_FIELDS, *config_validate.EMAIL_FIELDS)),
 }
 
 #: 预演令牌有效期。5 分钟够填表、点确认；超时就要重新预演一次（顺便拿到新的 base_rev）。
@@ -218,6 +224,9 @@ def preview(
             continue
         if item.kind == "bool":
             changes.append(f"{item.label}：{_bool_label(old)} → {_bool_label(new)}")
+        elif item.secret:
+            # 预演会回显到页面/接口响应，密钥只能说明"已更新"，不能带值。
+            changes.append(f"{item.label}：已更新")
         else:
             changes.append(f"{item.label}：{old or '（空）'} → {new or '（空）'}")
     return changes

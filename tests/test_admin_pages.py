@@ -150,12 +150,16 @@ async def test_conn_save_writes_env_and_keeps_blank_secret(
     )
     monkeypatch.setattr(config_admin, "ENV_PATH", env_file)
 
-    async def _noop() -> None:
+    async def _noop(_container=None) -> None:
         return None
 
-    monkeypatch.setattr("web.routes.reload_container", _noop)
+    async def _same_container():
+        return container
 
-    response = await admin_client.post(
+    monkeypatch.setattr("web.routes.reload_container", _same_container)
+    monkeypatch.setattr("service.config_state.record_loaded", _noop)
+
+    preview = await admin_client.post(
         "/admin/conn",
         data={
             "MAIL_MODE": "live",
@@ -163,6 +167,16 @@ async def test_conn_save_writes_env_and_keeps_blank_secret(
             "SMTP_PASSWORD": "",  # 留空 = 不修改
             "SMTP_HOST": "smtp.163.com",
         },
+        follow_redirects=False,
+    )
+    assert preview.status_code == 200
+    import re
+
+    found = re.search(r'name="pending_token" value="([^"]+)"', preview.text)
+    assert found, "连接页应进入预演确认"
+    response = await admin_client.post(
+        "/admin/conn",
+        data={"pending_token": found.group(1)},
         follow_redirects=False,
     )
     assert response.status_code == 303

@@ -49,6 +49,10 @@ async def advisory_lock(engine: AsyncEngine, key: int, *, name: str = "") -> Asy
             await run_daily_cycle()
     """
     async with engine.connect() as conn:
+        # 会话级 advisory lock 与事务无关；SQLAlchemy 默认 autobegin 会让连接长期停在
+        # ``idle in transaction`` 并持有表锁，测试里的 TRUNCATE 会因此排队卡死。
+        # 必须在取锁前切 AUTOCOMMIT（2026-12-10 交接文档 4.2-K 的修复）。
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
         acquired = bool(await conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}))
         if not acquired:
             logger.info("lock.busy", extra=log_extra(lock=name or key))

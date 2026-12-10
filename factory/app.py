@@ -25,14 +25,14 @@ from schema.common import HealthResponse
 logger = get_logger(__name__)
 
 DESCRIPTION = """
-ai-hr｜飞书 / 钉钉 HR 招聘机器人（无界面）
+AI-HR 招聘协调系统（飞书 / 钉钉 / 纯邮件）
 
 每日定时闭环：收简历 → AI 解析筛选 → IM 打包发主管 → 主管在 IM 或原邮件上回复名单与时间
 → 自动给候选人发面试通知邮件 → 监控 HR 邮箱处理改期/放弃回复。
 
-IM 平台由 ``IM_CHANNEL=feishu|dingtalk`` 选择，同一时间只有一个在线。
+IM 平台由 ``IM_CHANNEL=feishu|dingtalk|email`` 选择；``email`` 是纯邮件模式。
 ``/api/v1/*`` 是内部运维接口（需要 ``X-API-Token``）；
-``/admin`` 是配置台，装系统时填部门、模型、邮箱用，需要 ``ADMIN_PASSWORD``。
+``/admin`` 是配置台，装系统时填公司、部门、模型、邮箱用，需要 ``ADMIN_PASSWORD``。
 """
 
 
@@ -42,7 +42,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app_container = set_container(container or build_container(settings))
 
     app = FastAPI(
-        title="ai-hr 飞书 HR 招聘机器人",
+        title="AI-HR 招聘协调系统",
         version="1.0.0",
         description=DESCRIPTION,
         lifespan=lifespan,

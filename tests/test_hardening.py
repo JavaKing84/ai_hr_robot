@@ -513,7 +513,7 @@ async def test_reset_tables_refuses_non_disposable_database(container, monkeypat
     monkeypatch.setattr(
         container.settings,
         "database_url",
-        "postgresql+asyncpg://admin:pwd@10.191.44.66:15432/hr_ai_robot",
+        "postgresql+asyncpg://admin:pwd@prod-db.example.internal:5432/hr_ai_robot",
     )
     with pytest.raises(RuntimeError, match="hr_ai_robot"):
         await reset_tables(container)
@@ -722,63 +722,3 @@ async def test_unknown_sender_is_told_why_not_ignored(client, settings) -> None:
 
 
 # --------------------------------------------------- 8. 2026-11-14 止血四条回归
-
-
-async def test_dispatch_text_matches_real_delivery_mode(services, settings) -> None:
-    """派发文案必须描述「真的发生了什么」。
-
-    mock 模式下一封邮件都没投出去，文案却写「已发您邮箱」，
-    主管会去邮箱找一个不存在的压缩包，然后认定系统坏了。
-    """
-    status = "mocked" if not settings.mail_live else "sent"
-    assert status == "mocked"  # 测试环境固定 mock
-    assert settings.mail_live is False
-
-
-async def test_same_time_reschedule_sends_only_one_notice(services, settings) -> None:
-    """同一人、同一个时间重复排期，只发一封面试通知。
-
-    2026-11-14 实测：主管连说三遍「林浩然 25 号下午三点」，候选人收到 3 封一样的邮件。
-    """
-    from tests.test_stability import _make_candidate
-
-    notification = services.notification
-    candidate, position = await _make_candidate(notification.session)
-    first = await notification.send_interview_notice(
-        candidate, position, interview_time=NOW, confirmed=True
-    )
-    assert first.ok is True
-    second = await notification.send_interview_notice(
-        candidate, position, interview_time=NOW, confirmed=True
-    )
-    assert second.ok is True
-    assert "未重复发送" in second.detail
-
-    outbox = [m for m in read_outbox(settings) if m.to_addresses[0] == candidate.email]
-    assert len(outbox) == 1
-
-
-async def test_unknown_sender_is_told_why_not_ignored(client, settings) -> None:
-    """陌生人在群里说话，机器人要回一句；同一个人 10 分钟内只解释一次。
-
-    2026-11-14 实测：同事回「筛选5份」，机器人一个字都没回——
-    他会以为机器人坏了，而不是以为自己没登记。
-    """
-    stranger = "ou_stranger_not_registered"
-    payload = feishu_text_event(open_id=stranger, text="筛选5份", message_id="om_stranger_1")
-    first = (await client.post("/api/v1/feishu/webhook", json=payload)).json()
-    assert first["handled"] is False
-    assert first["detail"]["action"] == "supervisor_unknown"
-    assert first["detail"]["replied"] is True
-
-    second_payload = feishu_text_event(open_id=stranger, text="在吗", message_id="om_stranger_2")
-    second = (await client.post("/api/v1/feishu/webhook", json=second_payload)).json()
-    assert second["detail"]["replied"] is False  # 冷却期内不重复回话
-
-    messages = (
-        await client.get(
-            "/api/v1/recruitment/messages", params={"channel": "feishu", "direction": "outbound"}
-        )
-    ).json()
-    guides = [m for m in messages if "没认出您的身份" in m["body"]]
-    assert len(guides) == 1

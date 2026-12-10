@@ -405,9 +405,17 @@ footer{color:var(--muted);font-size:12px;margin-top:32px}
         <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M2.5 20c0-3.3 2.9-6 6.5-6s6.5 2.7 6.5 6"/><circle cx="17.5" cy="9" r="2.4"/><path d="M15.5 14.2c2.9.3 5 2.6 5 5.8"/></svg>
         <span class="label">组织与主管</span>
       </a>
-      <a class="item {{ 'on' if page in ('im', 'conn') else '' }}" href="/admin/im" title="即时消息">
+      <a class="item {{ 'on' if page == 'company' else '' }}" href="/admin/company" title="公司与邮箱">
+        <svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"/><path d="M9 7h3M9 11h3M9 15h3"/><path d="M16 9h3v12"/></svg>
+        <span class="label">公司与邮箱</span>
+      </a>
+      <a class="item {{ 'on' if page == 'positions' else '' }}" href="/admin/positions" title="岗位与筛选">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/><path d="M20.5 18.5L23 21"/></svg>
+        <span class="label">岗位与筛选</span>
+      </a>
+      <a class="item {{ 'on' if page in ('im', 'conn') else '' }}" href="/admin/im" title="办公软件配置">
         <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
-        <span class="label">即时消息</span>
+        <span class="label">办公软件配置</span>
       </a>
       <a class="item {{ 'on' if page == 'email' else '' }}" href="/admin/email" title="邮箱">
         <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 7l9 6 9-6"/></svg>
@@ -415,11 +423,15 @@ footer{color:var(--muted);font-size:12px;margin-top:32px}
       </a>
 
       <div class="group">工具</div>
+      <a class="item {{ 'on' if page == 'setup' else '' }}" href="/admin/setup" title="安装向导">
+        <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/></svg>
+        <span class="label">安装向导</span>
+      </a>
       <a class="item {{ 'on' if page == 'index' else '' }}" href="/admin" title="系统体检">
         <svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 13 2.5-7H21"/></svg>
         <span class="label">系统体检</span>
       </a>
-      <a class="item" href="/api/v1/docs" target="_blank" title="接口文档">
+      <a class="item" href="/docs" target="_blank" title="接口文档">
         <svg viewBox="0 0 24 24"><path d="M5 4h9l5 5v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v5h5"/><path d="M8 13h8M8 16.5h5"/></svg>
         <span class="label">接口文档</span>
       </a>

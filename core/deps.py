@@ -19,6 +19,7 @@ from client.dingtalk import DingTalkClient
 from client.feishu import FeishuClient
 from client.llm import LLMClient
 from client.mailbox import MailboxClient
+from client.noop_im import NoopChatClient
 from client.resume_parser import ResumeParser
 from config.settings import Settings, get_settings
 from core.db import build_engine, build_session_factory
@@ -51,7 +52,7 @@ class Container:
     #: IM 客户端。**属性名故意还叫 feishu**：业务层（navigation/notification/
     #: ingestion，共 1875+ 行）全部按 ``self.feishu.push_text(...)`` 调用，
     #: 改名就得动那些文件，而钉钉实现的是同名方法。这里只换背后的人。
-    feishu: FeishuClient | DingTalkClient
+    feishu: FeishuClient | DingTalkClient | NoopChatClient
     llm: LLMClient
     mailbox: MailboxClient
     parser: ResumeParser
@@ -66,12 +67,16 @@ class Container:
         await self.engine.dispose()
 
 
-def _build_chat_client(settings: Settings) -> FeishuClient | DingTalkClient:
+def _build_chat_client(settings: Settings) -> FeishuClient | DingTalkClient | NoopChatClient:
     """按 ``IM_CHANNEL`` 选 IM 平台。
 
     这是整个钉钉适配里最关键的一行：业务层从来不知道背后是谁，只认方法名。
     要切回飞书就改一个环境变量，不用回滚代码。
+    ``email`` 是纯邮件模式：返回空客户端，通知层不会再调用它。
     """
+    if settings.im_channel == "email":
+        logger.info("container.im_channel", extra=log_extra(channel="email"))
+        return NoopChatClient(settings)
     if settings.im_is_dingtalk:
         logger.info("container.im_channel", extra=log_extra(channel="dingtalk"))
         return DingTalkClient(settings)

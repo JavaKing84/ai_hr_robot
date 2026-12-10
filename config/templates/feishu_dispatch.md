@@ -1,4 +1,4 @@
-{{ supervisor_title }}，{{ position_title }}：收到 {{ received_count }} 份，通过 {{ passed_count }} 份。简历包 {{ package_name }}{% if feishu_live and mail_live %} 已发您邮箱，群里也发了一份{% elif feishu_live %} 已发到本群（演练模式：邮箱副本只存档，未真实投递）{% else %} 已生成本地存档（演练模式：IM 与邮箱都没有真实投递）{% endif %}。
+{{ supervisor_title }}，{{ position_title }}：收到 {{ received_count }} 份，通过 {{ passed_count }} 份。简历包 {{ package_name }}{% if mail_live %} 已发您邮箱{% if feishu_live %}，群里也发了一份{% endif %}{% elif feishu_live %} 已发到本群（演练模式：邮箱副本只存档，未真实投递）{% else %} 已生成本地存档（演练模式：IM 与邮箱都没有真实投递）{% endif %}。
 
 {% for c in candidates -%}
 {{ loop.index }}. {{ c.name }} {{ c.score }} 分｜{{ c.education_level }}·{{ c.school }}·{{ c.years_experience }} 年

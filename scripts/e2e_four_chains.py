@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import os
+
 import asyncio
 import shutil
 import sys
@@ -91,7 +93,7 @@ def make_eml(
     """写一封标准 RFC822 邮件到 mock 收件箱。"""
     msg = EmailMessage()
     msg["From"] = f"{from_name} <{from_addr}>" if from_name else from_addr
-    msg["To"] = "18786112948@163.com"
+    msg["To"] = os.getenv("HR_MAILBOX", "hr@example.com")
     msg["Subject"] = subject
     msg["Date"] = format_datetime(datetime.now(timezone.utc))
     msg["Message-ID"] = message_id or f"<e2e-{datetime.now().strftime('%H%M%S%f')}@test>"

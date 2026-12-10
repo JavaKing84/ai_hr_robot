@@ -130,7 +130,56 @@ class MailboxClient:
             return SendResult(ok=False, mode="off", message_id=msg_id, error="MAIL_MODE=off，邮件未发送")
         if not self.settings.mail_live:
             return await self._mock_send(message, msg_id)
+        if self.settings.mail_provider == "resend":
+            return await self._resend_send(
+                to=recipients,
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+                message_id=msg_id,
+                in_reply_to=in_reply_to,
+                references=list(references),
+                reply_to=reply_to,
+                attachments=list(attachments),
+                cc=list(cc),
+            )
         return await self._live_send(message, msg_id)
+
+    async def _resend_send(
+        self,
+        *,
+        to: list[str],
+        subject: str,
+        body_text: str,
+        body_html: str,
+        message_id: str,
+        in_reply_to: str,
+        references: list[str],
+        reply_to: str,
+        attachments: list[MailAttachment],
+        cc: list[str],
+    ) -> SendResult:
+        """Resend HTTP 出站；失败返回 SendResult，不抛异常。"""
+        from client.resend import ResendClient, ResendError
+
+        client = ResendClient(self.settings)
+        try:
+            return await client.send_email(
+                to=to,
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+                message_id=message_id,
+                in_reply_to=in_reply_to,
+                references=references,
+                reply_to=reply_to,
+                attachments=attachments,
+                cc=cc,
+            )
+        except ResendError as exc:
+            return SendResult(ok=False, mode="resend", message_id=message_id, error=str(exc))
+        finally:
+            await client.aclose()
 
     def _build_message(
         self,

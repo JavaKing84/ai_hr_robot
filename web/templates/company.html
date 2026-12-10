@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}公司与邮箱{% endblock %}
+{% block page_title %}公司与邮箱{% endblock %}
+{% block page_desc %}
+  公司名、HR 资料、招聘收件邮箱、面试地点与每日调度。保存后写入
+  <code>config/company.d/company.yaml</code> 覆盖层，不修改 <code>positions.yaml</code>。
+{% endblock %}
+
+{% block body %}
+{% include "_status.html" %}
+{% if saved %}<div class="msg ok">已保存并重新加载。</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+<form method="post" action="/admin/company">
+  <div class="card">
+    <div class="card-h"><h2>公司资料</h2><span class="note">用于邮件签名与对外话术</span></div>
+    <div class="card-p">
+      <div class="f"><label>公司名称</label><input type="text" name="company_name" value="{{ company.name }}" maxlength="128"></div>
+      <div class="f"><label>HR 姓名</label><input type="text" name="hr_name" value="{{ company.hr_name }}" maxlength="64"></div>
+      <div class="f"><label>HR 称呼</label><input type="text" name="hr_title" value="{{ company.hr_title }}" maxlength="64"></div>
+      <div class="f"><label>HR 联系方式</label><input type="text" name="hr_contact" value="{{ company.hr_contact }}" maxlength="255"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>招聘邮箱与面试信息</h2><span class="note">候选人看到的发件身份</span></div>
+    <div class="card-p">
+      <div class="f"><label>招聘收件邮箱</label><input type="text" name="mailbox_address" value="{{ mailbox.address }}" maxlength="255"></div>
+      <div class="f"><label>发件人显示名</label><input type="text" name="sender_name" value="{{ mailbox.sender_name }}" maxlength="128"></div>
+      <div class="f"><label>默认面试地点</label><input type="text" name="interview_location" value="{{ mailbox.interview_location }}" maxlength="255"></div>
+      <div class="f"><label>线上会议链接</label><input type="text" name="meeting_link" value="{{ mailbox.meeting_link }}" maxlength="512"></div>
+      <div class="f"><label>回复别名域名</label><input type="text" name="reply_token_domain" value="{{ mailbox.reply_token_domain }}" maxlength="128"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>调度</h2><span class="note">每日自动收简历时间窗</span></div>
+    <div class="card-p">
+      <div class="f"><label>每日 cron</label><input type="text" name="schedule_cron" value="{{ schedule.cron }}" maxlength="64"></div>
+      <div class="f"><label>时区</label><input type="text" name="schedule_timezone" value="{{ schedule.timezone }}" maxlength="64"></div>
+      <div class="f"><label>回看小时</label><input type="text" name="lookback_hours" value="{{ schedule.lookback_hours }}"></div>
+      <div class="f"><label>单轮最多简历数</label><input type="text" name="max_resumes_per_cycle" value="{{ schedule.max_resumes_per_cycle }}"></div>
+      <div class="f"><label>改动原因</label><input type="text" name="reason" placeholder="审计里会记录" maxlength="200"></div>
+    </div>
+  </div>
+
+  <div class="row"><button class="btn primary" type="submit">保存公司资料</button></div>
+</form>
+{% endblock %}

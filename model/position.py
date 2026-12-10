@@ -43,10 +43,11 @@ class Position(TimestampMixin, Base):
     rule_version: Mapped[str] = mapped_column(String(32), default="v1")
     screening: Mapped[dict[str, Any]] = mapped_column(JSONBType, default=dict)
 
-    # 主管映射（飞书定向 + 邮箱副本）
+    # 主管映射（平台定向 + 邮箱副本）
     supervisor_name: Mapped[str] = mapped_column(String(64), default="")
     supervisor_title: Mapped[str] = mapped_column(String(32), default="")
     supervisor_open_id: Mapped[str] = mapped_column(String(128), default="")
+    supervisor_dingtalk_id: Mapped[str] = mapped_column(String(128), default="")
     supervisor_email: Mapped[str] = mapped_column(String(255), default="")
 
     active: Mapped[bool] = mapped_column(Boolean, default=True)

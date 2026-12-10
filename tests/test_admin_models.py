@@ -332,10 +332,10 @@ async def test_api_backfill_keeps_disabled_provider_key(admin_client, env_file: 
     assert "sk-live" in text
 
 
-async def test_api_has_no_test_endpoint(admin_client) -> None:
-    """「先试试再存」的接口刻意不做：探测由保存后自动跑一次。"""
+async def test_api_has_provider_test_endpoint(admin_client) -> None:
+    """保存前测试单个供应商：空 payload 应返回 400，而不是把请求发到外部。"""
     response = await admin_client.post("/admin/api/providers/test", json={})
-    assert response.status_code in (404, 405)
+    assert response.status_code == 400
 
 
 async def test_api_env_masks_values_that_contain_secrets(admin_client, env_file: Path) -> None:

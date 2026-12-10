@@ -531,12 +531,15 @@ DRAFT_HEADER = (
 
 @dataclass
 class SupervisorDraft:
-    """一个部门的主管信息（页面提交上来的四个格子）。"""
+    """一个部门的主管信息（页面提交上来的格子）。"""
 
     name: str = ""
     title: str = ""
     email: str = ""
     feishu_open_id: str = ""
+    dingtalk_user_id: str = ""
+    feishu_chat_id: str = ""
+    dingtalk_chat_id: str = ""
 
 
 def default_draft_dir(config_path: Path | None = None) -> Path:
@@ -559,12 +562,97 @@ def _draft_filename(name: str) -> str:
     return f"{stem}-{digest}.yaml"
 
 
-def validate_supervisor(item: SupervisorDraft, *, department: str) -> SupervisorDraft:
-    """校验一格主管信息。只挡「明显填错」，不挡「还没填」。"""
+def default_company_dir(config_path: Path | None = None) -> Path:
+    base = Path(config_path).parent if config_path else (PROJECT_ROOT / "config")
+    return base / "company.d"
+
+
+def write_company_overlay(
+    payload: dict,
+    *,
+    config_path: Path | None = None,
+    backup: bool = True,
+) -> Path:
+    """写 ``company.d/company.yaml`` 覆盖层（公司/HR/邮箱/调度）。
+
+    不修改 ``positions.yaml``。写入前用 pydantic 校验；写临时文件再原子替换。
+    """
+    import yaml
+
+    from schema.config import CompanyConfig
+
+    departments = payload.pop("departments", []) if isinstance(payload, dict) else []
+    try:
+        CompanyConfig.model_validate({**payload, "departments": departments})
+    except Exception as exc:  # noqa: BLE001 - pydantic 的报错直接给人看
+        raise ConfigError(f"公司配置校验失败：{exc}") from exc
+
+    target_dir = default_company_dir(config_path)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / "company.yaml"
+    body = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    if backup and path.exists():
+        _backup(path)
+    _atomic_write(path, "# 由配置台生成：公司/HR/邮箱/调度覆盖层（不改 positions.yaml）\n" + body)
+    return path
+
+
+def default_positions_dir(config_path: Path | None = None) -> Path:
+    base = Path(config_path).parent if config_path else (PROJECT_ROOT / "config")
+    return base / "positions.d"
+
+
+def write_position_draft(
+    payload: dict,
+    *,
+    config_path: Path | None = None,
+    backup: bool = True,
+) -> Path:
+    """写一个岗位覆盖草稿 ``positions.d/<code>-<hash>.yaml``。
+
+    复用 ``_merge_draft_positions``：同 code 的草稿覆盖主配置，并会从原部门迁走。
+    """
+    import hashlib
+    import re
+
+    import yaml
+
+    from schema.config import PositionConfig
+
+    try:
+        position = PositionConfig.model_validate(payload)
+    except Exception as exc:  # noqa: BLE001
+        raise ConfigError(f"岗位配置校验失败：{exc}") from exc
+    target_dir = default_positions_dir(config_path)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^\w.\-]+", "-", position.code, flags=re.UNICODE).strip("-.") or "position"
+    digest = hashlib.sha1(position.code.encode("utf-8")).hexdigest()[:6]
+    path = target_dir / f"{stem}-{digest}.yaml"
+    body = yaml.safe_dump(
+        position.model_dump(mode="json"), allow_unicode=True, sort_keys=False, default_flow_style=False
+    )
+    if backup and path.exists():
+        _backup(path)
+    _atomic_write(path, "# 由配置台生成：岗位与筛选覆盖草稿\n" + body)
+    return path
+
+
+def validate_supervisor(
+    item: SupervisorDraft, *, department: str, channel: str = "feishu"
+) -> SupervisorDraft:
+    """校验一格主管信息。只挡「明显填错」，不挡「还没填」。
+
+    ``channel`` 决定平台 ID 的校验规则：飞书 open_id 必须是 ``ou_`` 开头；
+    钉钉 userId 是纯数字/工号，**不能**套用 ``ou_`` 规则。两种 ID 分开存储，
+    切换平台不会把另一边的值洗掉。
+    """
     name = (item.name or "").strip()
     title = (item.title or "").strip()
     email = (item.email or "").strip()
     open_id = (item.feishu_open_id or "").strip()
+    dingtalk_id = (item.dingtalk_user_id or "").strip()
+    feishu_chat = (item.feishu_chat_id or "").strip()
+    dingtalk_chat = (item.dingtalk_chat_id or "").strip()
 
     if not name:
         raise ConfigError(f"「{department}」的主管姓名不能为空")
@@ -572,12 +660,32 @@ def validate_supervisor(item: SupervisorDraft, *, department: str) -> Supervisor
         raise ConfigError(f"「{department}」的主管姓名过长（最多 64 字）")
     if email and ("@" not in email or " " in email or email.endswith("@")):
         raise ConfigError(f"「{department}」的邮箱格式不对：{email}")
-    if open_id and not open_id.startswith("ou_"):
-        raise ConfigError(
-            f"「{department}」的飞书 open_id 应以 ou_ 开头（现在是 {open_id}）。"
-            "不确定就留空，让主管自己在群里说一句「绑定" + department + "」。"
-        )
-    return SupervisorDraft(name=name, title=title, email=email, feishu_open_id=open_id)
+    if open_id:
+        if not open_id.startswith("ou_"):
+            raise ConfigError(
+                f"「{department}」的飞书 open_id 应以 ou_ 开头（现在是 {open_id}）。"
+                "不确定就留空，让主管自己在群里说一句「绑定" + department + "」。"
+            )
+        if len(open_id) > 128:
+            raise ConfigError(f"「{department}」的飞书 open_id 过长（最多 128 字符）")
+    if dingtalk_id:
+        # 钉钉 userId 可以是数字，也可以是工号；只挡空白/超长/明显是 URL 的值。
+        if any(ch.isspace() for ch in dingtalk_id) or len(dingtalk_id) > 128:
+            raise ConfigError(f"「{department}」的钉钉 userId 不合法：{dingtalk_id}")
+        if dingtalk_id.lower().startswith(("http://", "https://")):
+            raise ConfigError(f"「{department}」的钉钉 userId 不能填 URL")
+    for label, value in (("飞书群 ID", feishu_chat), ("钉钉群 ID", dingtalk_chat)):
+        if len(value) > 128:
+            raise ConfigError(f"「{department}」的{label}过长（最多 128 字符）")
+    return SupervisorDraft(
+        name=name,
+        title=title,
+        email=email,
+        feishu_open_id=open_id,
+        dingtalk_user_id=dingtalk_id,
+        feishu_chat_id=feishu_chat,
+        dingtalk_chat_id=dingtalk_chat,
+    )
 
 
 def write_department_drafts(
@@ -586,6 +694,7 @@ def write_department_drafts(
     draft_dir: Path | None = None,
     known_departments: list[str] | None = None,
     backup: bool = True,
+    channel: str = "feishu",
 ) -> list[Path]:
     """把每个部门的主管信息写成 ``departments.d/<部门>.yaml``。
 
@@ -603,7 +712,7 @@ def write_department_drafts(
     written: list[Path] = []
     seen_names: set[str] = set()
     for department, raw in entries.items():
-        item = validate_supervisor(raw, department=department)
+        item = validate_supervisor(raw, department=department, channel=channel)
         seen_names.add(department)
         payload = {
             "name": department,
@@ -612,6 +721,9 @@ def write_department_drafts(
                 "title": item.title,
                 "email": item.email,
                 "feishu_open_id": item.feishu_open_id,
+                "dingtalk_user_id": item.dingtalk_user_id,
+                "feishu_chat_id": item.feishu_chat_id,
+                "dingtalk_chat_id": item.dingtalk_chat_id,
             },
         }
         body = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False, default_flow_style=False)

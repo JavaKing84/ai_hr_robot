@@ -214,10 +214,15 @@ class NotificationService:
             rejected_count=len(rejected),
         )
 
-        if not target_open_id and not bound_chat:
+        if not self.settings.im_enabled:
+            # 纯邮件模式：不生成 IM 消息、不记录“发送失败”，只走邮箱副本。
+            feishu_text = SimpleNamespace(ok=False, message_id="", error="")
+            file_result = SimpleNamespace(ok=False, message_id="", error="")
+        elif not target_open_id and not bound_chat:
             # 既没有绑定账号、也没有部门群：不发。群模式下宁可停在「待派发」，
             # 也不能把简历包丢进全局群——那等于把 A 部门简历发给所有人。
-            error = f"{position.department}主管还没绑定飞书账号，简历包没能发给他"
+            channel_label = "钉钉" if self.settings.im_is_dingtalk else "飞书"
+            error = f"{position.department}主管还没绑定{channel_label}账号，简历包没能发给他"
             logger.warning(
                 "dispatch.supervisor_unbound",
                 extra=log_extra(position=position.code, department=position.department),
@@ -356,8 +361,10 @@ class NotificationService:
                 select(Supervisor).where(Supervisor.code == code)
             )
             supervisor = row.scalars().first()
-            if supervisor is not None and supervisor.effective_open_id:
-                return supervisor.effective_open_id
+            if supervisor is not None:
+                target = supervisor.effective_user_id(self.settings.chat_channel)
+                if target:
+                    return target
         return (position.supervisor_open_id or "").strip()
 
     async def _bound_chat_id(self, position: Position) -> str:
@@ -373,7 +380,11 @@ class NotificationService:
         supervisor = row.scalars().first()
         if supervisor is None:
             return ""
-        return (supervisor.chat_id or "").strip()
+        # 运行期绑定的群优先；没有绑定就用 IT 预置的当前渠道部门群。
+        return (
+            (supervisor.chat_id or "").strip()
+            or supervisor.preset_chat_id(self.settings.chat_channel)
+        )
 
     async def _target_chat_id(self, position: Position) -> str:
         """这个岗位的文件该发到哪个群。
@@ -401,11 +412,12 @@ class NotificationService:
         hr_open_id = self.settings.hr_im_user_id
         if not hr_open_id:
             return
+        channel_label = "钉钉" if self.settings.im_is_dingtalk else "飞书"
         text = (
             f"「{position.department}」的主管（{position.supervisor_name or '负责人'}）"
-            f"还没绑定飞书账号，{position.title} 的简历包没法发到他的飞书。\n"
+            f"还没绑定{channel_label}账号，{position.title} 的简历包没法发到他的{channel_label}。\n"
             "邮箱副本仍会照常发一份；让他在群里回一句"
-            f"「绑定{position.department}」，绑完下一轮就直接发飞书了。"
+            f"「绑定{position.department}」，绑完下一轮就直接发{channel_label}了。"
         )
         await self.notify_supervisor(hr_open_id, text, kind="supervisor_unbound")
 
@@ -1562,6 +1574,11 @@ class NotificationService:
         2026-12-10 追加：目标标识是邮箱地址时走邮件，不去调飞书私聊。
         """
         target = (open_id or "").strip()
+        if not target:
+            return NoticeResult(ok=False, detail="缺少接收人")
+        if not self.settings.im_enabled and "@" not in target:
+            # 纯邮件模式没有 IM 目标；调用方应通过 notify_supervisor_by_email 发回执。
+            return NoticeResult(ok=False, detail="IM 未启用（email-only）")
         if "@" in target:
             # 邮件渠道没有 open_id：主管在邮箱里说「绑定技术部」，回执要回到他的邮箱。
             # 拿一个邮箱地址去调飞书私聊只会得到「用户不存在」，看上去像功能坏了。
@@ -1785,12 +1802,22 @@ class NotificationService:
         把主流程带崩。
         """
         hr_open_id = self.settings.hr_im_user_id
-        if not hr_open_id:
+        if not hr_open_id or not self.settings.im_enabled:
+            # 纯邮件 / 没配 HR IM 账号：告警必须走 HR 邮箱，不能只写日志。
+            to = (self.settings.hr_mailbox or "").strip()
+            if to and "@" in to:
+                return await self.notify_supervisor_by_email(
+                    to,
+                    text,
+                    subject="【AI-HR 告警】需要人工处理",
+                    kind=kind,
+                    position_id=position_id,
+                )
             logger.warning(
                 "alert.hr_unconfigured",
                 extra=log_extra(kind=kind, text=text[:300]),
             )
-            return NoticeResult(ok=False, detail="未配置 HR 飞书号，告警仅写日志")
+            return NoticeResult(ok=False, detail="未配置 HR 邮箱/IM 账号，告警仅写日志")
         return await self.notify_supervisor(
             hr_open_id,
             text,

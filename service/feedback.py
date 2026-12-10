@@ -274,6 +274,31 @@ class FeedbackService:
     async def handle(
         self, inbound: InboundMessage, *, message_row: Message | None = None
     ) -> FeedbackOutcome:
+        # 邮件渠道的域名策略：只约束“主管/HR 指令”，候选人的回信在
+        # inbound_email 里已按候选人身份分流，不会走到这里。
+        if (
+            inbound.channel == Channel.EMAIL
+            and not self.settings.email_domain_allowed(inbound.sender_id)
+        ):
+            logger.warning(
+                "feedback.email_domain_rejected",
+                extra=log_extra(sender=inbound.sender_id),
+            )
+            await self.events.record(
+                "feedback.email_domain_rejected",
+                actor=Actor.SYSTEM,
+                object_type="message",
+                object_id=message_row.id if message_row else None,
+                detail={"sender": inbound.sender_id, "subject": (inbound.subject or "")[:80]},
+                note="发件邮箱不在 MAIL_ALLOWED_DOMAINS 白名单内，未执行任何指令",
+            )
+            await self.session.commit()
+            return FeedbackOutcome(
+                handled=False,
+                action="email_domain_rejected",
+                detail={"reason": "发件邮箱不在允许域名内"},
+            )
+
         # 「解绑xx」必须排在绑定之前：中文里「解除绑定」也含「绑定」两个字，
         # 先走绑定分支会被当成认领，回一句「你已经绑定了」。
         unbound = await self._try_unbind_supervisor(inbound)
@@ -585,9 +610,13 @@ class FeedbackService:
             reply_text=reply,
         )
 
+    def _target_user_id(self, supervisor: Supervisor) -> str:
+        """当前渠道下该主管的接收 ID：绑定值优先，其次该渠道的预置值。"""
+        return supervisor.effective_user_id(self.settings.chat_channel) or supervisor.effective_open_id
+
     def _approval_open_id(self, supervisor: Supervisor) -> str:
         """确认请示发给谁：配了 HR 本人账号就发他，否则发触发安排的岗位主管。"""
-        return self.settings.hr_im_user_id or supervisor.effective_open_id
+        return self.settings.hr_im_user_id or self._target_user_id(supervisor)
 
     def _hr_user_id(self, inbound: InboundMessage) -> str:
         """按当前入站渠道取 HR 的外部账号：飞书 open_id / 钉钉 userId / 邮箱地址。
@@ -686,7 +715,7 @@ class FeedbackService:
             if missing_note:
                 text = f"{missing_note}\n\n{text}"
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id,
+                self._target_user_id(supervisor),
                 text,
                 position_id=primary_position.id if primary_position else None,
                 kind="feedback_unparsed",
@@ -716,7 +745,7 @@ class FeedbackService:
                 "还差一个面试时间，请回复具体时间，例如「下周三下午 14:00」，我马上发面试通知邮件。"
             )
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="feedback_missing_time"
+                self._target_user_id(supervisor), text, kind="feedback_missing_time"
             )
             await self.events.record(
                 "feedback.missing_time",
@@ -882,7 +911,7 @@ class FeedbackService:
         # 一条消息说清所有人 + 各自时间 + 地点，不按岗位拆成多条。
         if summary_items or failed_items:
             await self.notification.send_schedule_summary(
-                supervisor.effective_open_id,
+                self._target_user_id(supervisor),
                 # 称呼按「这些岗位的直属主管」取，而不是按 open_id 查回来的那条记录：
                 # 多个部门共用一个 open_id 时，supervisors 表里只剩最后写入的那一位
                 # （王强），技术部的回执就会管张伟叫「王总」。岗位行里存着各自的主管称呼。
@@ -901,7 +930,7 @@ class FeedbackService:
             # 全是「时间没变」的人：必须回一句，否则主管说完一片安静，
             # 他会以为指令没被识别，然后换个说法再说一遍——问题从这里开始放大。
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id,
+                self._target_user_id(supervisor),
                 f"{'、'.join(unchanged_names)} 的面试时间没变（"
                 f"{format_interview_time(interview_time, self.settings.timezone)}），"
                 "已经发过通知了，这次没有再发一遍。\n要改时间直接说新时间即可。",
@@ -1044,7 +1073,7 @@ class FeedbackService:
                 detail={"replied": bool(reply_text)},
             )
 
-        open_id = supervisor.effective_open_id
+        open_id = self._target_user_id(supervisor)
         message_row = await self._record_inbound(inbound, supervisor)
 
         if problem:
@@ -1372,7 +1401,9 @@ class FeedbackService:
             return FeedbackOutcome(
                 handled=False, action="department_created_failed", reply_text=reply
             )
-        await self.positions.sync_from_config(self.settings.load_company_config())
+        await self.positions.sync_from_config(
+            self.settings.load_company_config(), channel=self.settings.chat_channel
+        )
         row = await self.session.execute(
             select(Supervisor).where(Supervisor.code == draft.name).limit(1)
         )
@@ -1459,7 +1490,7 @@ class FeedbackService:
         except JobIntakeError as exc:
             text = str(exc)
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="job_intake_failed"
+                self._target_user_id(supervisor), text, kind="job_intake_failed"
             )
             return FeedbackOutcome(handled=False, action="job_intake_failed", reply_text=text)
 
@@ -1545,7 +1576,7 @@ class FeedbackService:
         if position is None:
             text = "那份待确认的岗位草稿我找不到了（可能已经处理过）。把要求再发我一遍，我重新确认一次。"
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="job_intake_missing"
+                self._target_user_id(supervisor), text, kind="job_intake_missing"
             )
             return FeedbackOutcome(handled=False, action="job_intake_missing", reply_text=text)
 
@@ -1553,7 +1584,7 @@ class FeedbackService:
             intake.discard(code)
             text = f"已作废「{position.title}」，现有在招岗位一个都没动。"
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="job_intake_discarded"
+                self._target_user_id(supervisor), text, kind="job_intake_discarded"
             )
             await self.events.record(
                 "position.intake_discarded",
@@ -1569,7 +1600,9 @@ class FeedbackService:
 
         # 确认：写正式草稿 → 立刻同步进数据库（HR 不用等下一轮才在职位列表里看到）
         path = intake.commit(position)
-        await self.positions.sync_from_config(self.settings.load_company_config())
+        await self.positions.sync_from_config(
+            self.settings.load_company_config(), channel=self.settings.chat_channel
+        )
         text = describe(position)
         await self.notification.notify_supervisor(
             supervisor.effective_open_id, text, kind="job_intake"
@@ -1815,7 +1848,7 @@ class FeedbackService:
                 "直接回「淘汰张三」就行。"
             )
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="reject_need_name"
+                self._target_user_id(supervisor), text, kind="reject_need_name"
             )
             await self.events.record(
                 "feedback.reject_unparsed",
@@ -1844,7 +1877,7 @@ class FeedbackService:
                 "确认请回复「确认淘汰」，取消请回复「取消淘汰」。"
             )
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="reject_confirm_required"
+                self._target_user_id(supervisor), text, kind="reject_confirm_required"
             )
             return FeedbackOutcome(
                 handled=True,
@@ -1928,7 +1961,7 @@ class FeedbackService:
                 "请直接回复新的时间（例如「改到周四下午 3 点」）或回复「同意」按候选人提议的时间安排。"
             )
             await self.notification.notify_supervisor(
-                supervisor.effective_open_id, text, kind="reschedule_need_decision"
+                self._target_user_id(supervisor), text, kind="reschedule_need_decision"
             )
             return FeedbackOutcome(handled=False, action="reschedule_need_decision", reply_text=text)
 

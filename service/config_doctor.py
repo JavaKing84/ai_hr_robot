@@ -150,7 +150,10 @@ def _check_auth(settings: Settings) -> list[Check]:
 def _check_im(settings: Settings) -> list[Check]:
     out: list[Check] = []
     mode = settings.im_channel
-    if mode == "dingtalk":
+    if mode == "email":
+        out.append(Check("im", "IM 渠道", "info", "纯邮件模式（IM_CHANNEL=email）"))
+        out.append(Check("im_cred", "办公软件凭证", "ok", "纯邮件模式不需要 IM 凭证"))
+    elif mode == "dingtalk":
         sid = (settings.dingtalk_client_id_value or "").strip()
         sec = (settings.dingtalk_app_secret or "").strip()
         out.append(Check("im", "IM 渠道", "info", "钉钉（IM_CHANNEL=dingtalk）"))
@@ -206,9 +209,9 @@ def _check_im(settings: Settings) -> list[Check]:
             Check(
                 "inbound",
                 "消息接收",
-                "warn",
+                "fail" if mode == "email" else "warn",
                 "邮件轮询关闭（INBOUND_POLL_SECONDS=0）",
-                "IM 走长连接时可以不轮询邮件；只用邮件就必须开",
+                "纯邮件模式必须开启邮件轮询，否则收不到主管/候选人回信",
             )
         )
     return out
@@ -218,7 +221,9 @@ def _check_people(settings: Settings) -> list[Check]:
     out: list[Check] = []
     hr_im = (settings.hr_im_user_id or "").strip()
     hr_mail = (settings.hr_mailbox or "").strip()
-    if hr_im:
+    if not settings.im_enabled:
+        out.append(Check("hr_im", "HR 的 IM 账号", "info", "纯邮件模式不需要"))
+    elif hr_im:
         out.append(Check("hr_im", "HR 的 IM 账号", "ok", hr_im))
     else:
         out.append(
@@ -237,7 +242,7 @@ def _check_people(settings: Settings) -> list[Check]:
             Check(
                 "hr_mail",
                 "HR 邮箱",
-                "warn",
+                "fail" if not settings.im_enabled else "warn",
                 "没填，邮件渠道无法审批，也收不到简历",
                 "HR_MAILBOX 填一个真实可收信的邮箱",
             )
@@ -249,31 +254,64 @@ def _check_mail(settings: Settings) -> list[Check]:
     out: list[Check] = []
     out.append(Check("mail_mode", "邮件模式", "info", settings.mail_mode))
     if settings.mail_live:
-        missing = []
-        if not (settings.smtp_host or "").strip():
-            missing.append("SMTP_HOST")
-        if not (settings.smtp_user or "").strip():
-            missing.append("SMTP_USER")
-        if not (settings.smtp_password or "").strip():
-            missing.append("SMTP_PASSWORD")
-        if missing:
-            out.append(
-                Check(
-                    "smtp",
-                    "发信配置",
-                    "fail",
-                    f"缺：{'、'.join(missing)}",
-                    "MAIL_MODE=live 就必须有完整的 SMTP 配置",
+        if settings.mail_inbound_provider == "resend":
+            if (settings.resend_webhook_secret or "").strip():
+                out.append(Check("imap", "收信配置", "ok", "Resend webhook 已配置签名密钥"))
+            else:
+                out.append(
+                    Check(
+                        "imap",
+                        "收信配置",
+                        "fail",
+                        "MAIL_INBOUND_PROVIDER=resend 但缺少 RESEND_WEBHOOK_SECRET",
+                        "Resend 控制台 → Webhook → Signing Secret",
+                    )
                 )
-            )
-        else:
-            out.append(Check("smtp", "发信配置", "ok", f"{settings.smtp_host}:{settings.smtp_port}"))
-        if not (settings.imap_inbox or "").strip():
+        elif not (settings.imap_inbox or "").strip():
             out.append(
                 Check("imap", "收信配置", "warn", "IMAP_INBOX 为空，收不到主管回复和简历", "填 HR 邮箱地址")
             )
         else:
             out.append(Check("imap", "收信配置", "ok", settings.imap_inbox))
+
+        if settings.mail_provider == "resend":
+            missing = []
+            if not (settings.resend_api_key or "").strip():
+                missing.append("RESEND_API_KEY")
+            if "@" not in settings.resend_from_address:
+                missing.append("RESEND_FROM/HR_MAILBOX")
+            if missing:
+                out.append(
+                    Check(
+                        "smtp",
+                        "发信配置",
+                        "fail",
+                        f"Resend 缺：{'、'.join(missing)}",
+                        "Resend 控制台 → API Keys；发件地址必须在已验证域名下",
+                    )
+                )
+            else:
+                out.append(Check("smtp", "发信配置", "ok", f"Resend：{settings.resend_from_address}"))
+        else:
+            missing = []
+            if not (settings.smtp_host or "").strip():
+                missing.append("SMTP_HOST")
+            if not (settings.smtp_user or "").strip():
+                missing.append("SMTP_USER")
+            if not (settings.smtp_password or "").strip():
+                missing.append("SMTP_PASSWORD")
+            if missing:
+                out.append(
+                    Check(
+                        "smtp",
+                        "发信配置",
+                        "fail",
+                        f"缺：{'、'.join(missing)}",
+                        "MAIL_MODE=live 就必须有完整的 SMTP 配置",
+                    )
+                )
+            else:
+                out.append(Check("smtp", "发信配置", "ok", f"{settings.smtp_host}:{settings.smtp_port}"))
     else:
         out.append(Check("smtp", "发信配置", "info", "mock 模式：只写库，不真发"))
     return out
@@ -306,6 +344,32 @@ def _check_llm(settings: Settings) -> list[Check]:
     return out
 
 
+def _check_rules(settings: Settings) -> list[Check]:
+    """业务配置里的“测试后门”：上线前必须清空白名单。"""
+    try:
+        config = settings.load_company_config()
+    except Exception as exc:  # noqa: BLE001 - 配置坏掉时别让体检页打不开
+        return [Check("rules", "岗位规则", "fail", f"配置读取失败：{exc}", "检查 positions.yaml")]
+    names = [
+        name
+        for department in config.departments
+        for position in department.positions
+        for name in (position.screening.always_pass_names or [])
+        if str(name).strip()
+    ]
+    if names:
+        return [
+            Check(
+                "rules",
+                "筛选白名单",
+                "fail",
+                f"仍有免筛名单：{'、'.join(names[:5])}",
+                "上线前在岗位配置里清空 always_pass_names",
+            )
+        ]
+    return [Check("rules", "筛选白名单", "ok", "没有免筛名单")]
+
+
 async def run_checks(
     settings: Settings,
     *,
@@ -319,6 +383,7 @@ async def run_checks(
     checks.extend(_check_people(settings))
     checks.extend(_check_mail(settings))
     checks.extend(_check_llm(settings))
+    checks.extend(_check_rules(settings))
 
     if not with_db:
         return checks

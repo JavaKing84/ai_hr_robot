@@ -20,8 +20,8 @@ from core.db import (
     prefer_local_test_target,
 )
 
-PROD_URL = "postgresql+asyncpg://admin:pw@10.191.44.66:15432/hr_ai_robot"
-REMOTE_URL = "postgresql+asyncpg://admin:pw@10.191.44.66:15432/hr_ai_robot_test"
+PROD_URL = "postgresql+asyncpg://admin:pw@prod-db.example.internal:5432/hr_ai_robot"
+REMOTE_URL = "postgresql+asyncpg://admin:pw@prod-db.example.internal:5432/hr_ai_robot_test"
 
 
 # ------------------------------------------------------------------ 库名后缀护栏
@@ -85,7 +85,7 @@ def test_derive_with_e2e_suffix() -> None:
 def test_is_local_host() -> None:
     for host in ("localhost", "127.0.0.1", "::1", ""):
         assert is_local_host(host) is True
-    for host in ("10.191.44.66", "db.internal", "postgres"):
+    for host in ("prod-db.example.internal", "db.internal", "postgres"):
         assert is_local_host(host) is False
 
 

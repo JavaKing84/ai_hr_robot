@@ -189,6 +189,9 @@ async def truncate_all_tables(
     ``alembic_version`` 默认保留，避免把迁移版本号一起清掉。
     """
     async with engine.begin() as conn:
+        # 测试夹具的 TRUNCATE 需要 AccessExclusiveLock：先设置锁等待上限，
+        # 被别的连接堵住时立刻报错，而不是让整个 pytest 无限挂起。
+        await conn.execute(text("SET LOCAL lock_timeout = '5s'"))
         rows = await conn.execute(
             text(
                 "SELECT tablename FROM pg_tables "

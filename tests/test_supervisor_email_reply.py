@@ -442,7 +442,7 @@ async def test_cancel_by_email_reverts_candidate_and_replies(services, settings)
 async def test_own_outbound_email_echo_is_ignored(services, settings) -> None:
     """机器人自己发出的邮件回流到收件箱时，不能当成主管的消息再处理一遍。
 
-    演示环境里主管邮箱就是 HR 邮箱（18786112948@163.com），简历包发出去会绕回同一个
+    演示环境里主管邮箱就是 HR 邮箱（supervisor@example.com），简历包发出去会绕回同一个
     INBOX。2026-11-14 真机实测：修之前它被判成「主管说了句话」，机器人自问自答一次，
     还给同一个 Message-ID 重复登记了一条线程。
     """
