@@ -200,9 +200,18 @@ def _check_im(settings: Settings) -> list[Check]:
                 )
             )
 
-    # 入站是否有人接
+    # 入站是否有人接：Resend 走 webhook，不需要 IMAP 轮询。
     poll = settings.inbound_poll_seconds
-    if poll > 0:
+    if settings.mail_inbound_provider == "resend":
+        out.append(
+            Check(
+                "inbound",
+                "消息接收",
+                "ok",
+                "Resend webhook 收信（不需要 IMAP 轮询，INBOUND_POLL_SECONDS 可设 0）",
+            )
+        )
+    elif poll > 0:
         out.append(Check("inbound", "消息接收", "ok", f"邮件轮询开启（每 {poll} 秒）"))
     else:
         out.append(
@@ -211,7 +220,8 @@ def _check_im(settings: Settings) -> list[Check]:
                 "消息接收",
                 "fail" if mode == "email" else "warn",
                 "邮件轮询关闭（INBOUND_POLL_SECONDS=0）",
-                "纯邮件模式必须开启邮件轮询，否则收不到主管/候选人回信",
+                "纯邮件 + IMAP 模式必须开启邮件轮询，否则收不到主管/候选人回信；"
+                "如果用的是 Resend 收信，请把 MAIL_INBOUND_PROVIDER 改成 resend",
             )
         )
     return out
@@ -314,6 +324,38 @@ def _check_mail(settings: Settings) -> list[Check]:
                 out.append(Check("smtp", "发信配置", "ok", f"{settings.smtp_host}:{settings.smtp_port}"))
     else:
         out.append(Check("smtp", "发信配置", "info", "mock 模式：只写库，不真发"))
+
+    # 纯邮件模式下，邮件就是唯一的指令入口：白名单与 HR 确认是两道主要防线。
+    if not settings.im_enabled:
+        if not settings.mail_allowed_domain_list:
+            out.append(
+                Check(
+                    "mail_domains",
+                    "邮件指令来源",
+                    "warn",
+                    "MAIL_ALLOWED_DOMAINS 未设置：任何能给 HR 邮箱发信的人都能尝试发指令",
+                    "纯邮件模式建议限制为公司域名，例如 MAIL_ALLOWED_DOMAINS=example.com",
+                )
+            )
+        else:
+            out.append(
+                Check(
+                    "mail_domains",
+                    "邮件指令来源",
+                    "ok",
+                    "允许的域名：" + "、".join(settings.mail_allowed_domain_list),
+                )
+            )
+        if not settings.supervisor_binding_require_hr_confirm:
+            out.append(
+                Check(
+                    "bind_confirm",
+                    "主管绑定确认",
+                    "warn",
+                    "已关闭 HR 确认：白名单内的任意发件人都能认领一个还没人绑的部门",
+                    "纯邮件模式建议保持 SUPERVISOR_BINDING_REQUIRE_HR_CONFIRM=true",
+                )
+            )
     return out
 
 
@@ -404,7 +446,7 @@ async def run_checks(
                 "数据库版本",
                 "fail",
                 "没有 alembic_version（这张库从没迁移过）",
-                "执行 .venv\\Scripts\\python.exe -m alembic upgrade head",
+                "在项目根目录执行：alembic upgrade head",
             )
         )
     elif head and rev != head:

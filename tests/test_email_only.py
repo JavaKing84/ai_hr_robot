@@ -73,3 +73,34 @@ async def test_alert_hr_falls_back_to_email(services, settings, monkeypatch) -> 
     assert result.ok is True
     assert calls and calls[0][0] == "hr@example.com"
     assert "发送失败" in calls[0][1]
+
+
+async def test_doctor_resend_inbound_does_not_require_imap_poll(settings) -> None:
+    """Resend 收信不需要 IMAP 轮询；体检不能因此报「收不到回信」。"""
+    from service.config_doctor import run_checks
+
+    settings.im_channel = "email"
+    settings.mail_inbound_provider = "resend"
+    settings.inbound_poll_seconds = 0
+    settings.mail_mode = "live"
+    settings.resend_webhook_secret = "whsec_test"
+
+    checks = await run_checks(settings, with_db=False)
+    inbound = next(c for c in checks if c.key == "inbound")
+    assert inbound.level == "ok"
+
+
+async def test_doctor_warns_email_only_without_domain_whitelist(settings) -> None:
+    """纯邮件模式只有邮件一个指令入口：没设白名单要提示风险。"""
+    from service.config_doctor import run_checks
+
+    settings.im_channel = "email"
+    settings.mail_allowed_domains = ""
+    checks = await run_checks(settings, with_db=False)
+    check = next(c for c in checks if c.key == "mail_domains")
+    assert check.level == "warn"
+
+    settings.mail_allowed_domains = "example.com"
+    checks = await run_checks(settings, with_db=False)
+    check = next(c for c in checks if c.key == "mail_domains")
+    assert check.level == "ok"

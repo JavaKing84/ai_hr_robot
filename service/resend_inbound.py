@@ -86,9 +86,11 @@ class ResendInboundService:
             event = await self.session.get(InboundEmailEvent, event.id)
             if event is None:
                 return DEAD
-            event.attempts = int(event.attempts or 0) + 1
+            # 本次尝试在进入 try 之前已经 +1 并提交；这里**不能再加一次**。
+            # 加两次的后果是「一次失败算两次」，配置的上限 5 次实际第 3 次就进 dead，
+            # 网络抖一下事件就永久卡死，只能在库里手工改。
             event.error = f"{type(exc).__name__}: {exc}"[:1000]
-            event.status = DEAD if event.attempts >= MAX_ATTEMPTS else RETRYABLE
+            event.status = DEAD if int(event.attempts or 0) >= MAX_ATTEMPTS else RETRYABLE
             await self.session.commit()
             logger.warning(
                 "resend.event_failed",
@@ -108,6 +110,9 @@ class ResendInboundService:
                 .where(InboundEmailEvent.status.in_(("pending", RETRYABLE)))
                 .order_by(InboundEmailEvent.id.asc())
                 .limit(limit)
+                # 多副本/后台任务与定时重试并存时，同一行只允许一个执行者领取；
+                # 否则两处会同时调 Receiving API、重复走一遍入站分流。
+                .with_for_update(skip_locked=True)
             )
         ).scalars().all()
         done = 0

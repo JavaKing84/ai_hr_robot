@@ -174,6 +174,11 @@ def _backup(path: Path) -> Path | None:
         target = BACKUP_DIR / f"{path.name}.{stamp}-{idx}"
         idx += 1
     target.write_bytes(path.read_bytes())
+    # 备份里可能有 .env 的密钥：默认 umask 会留下 0644，必须收紧到仅属主可读。
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
     _prune_backups(path.name)
     return target
 
@@ -227,6 +232,19 @@ def restore_backup(
     return saved
 
 
+def _file_mode(path: Path) -> int:
+    """改写文件时该用的权限位：沿用原文件的，新建的按文件类型给默认值。
+
+    为什么不能直接用 ``open(..., "w")`` 的默认权限：临时文件按 umask 通常是 0644，
+    ``os.replace`` 会把这个权限带到 ``.env`` 上——一次配置台保存就把 600 变成
+    0644，同机其他用户就能读走模型 Key 与邮箱口令。这是实打实的泄露路径。
+    """
+    try:
+        return path.stat().st_mode & 0o777
+    except OSError:
+        return 0o600 if path.name == ".env" or path.name.startswith(".env.") else 0o644
+
+
 def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
@@ -235,6 +253,10 @@ def _atomic_write(path: Path, content: str) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp, _file_mode(path))
+        except OSError:
+            pass
         os.replace(tmp, path)
     finally:
         if tmp.exists():

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from datetime import datetime, timezone
 from email.utils import parseaddr
@@ -45,13 +46,12 @@ def verify_webhook(raw_body: bytes, headers: Mapping[str, str], secret: str) -> 
     except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确原因
         raise WebhookVerificationError("未安装 svix，无法验证 Resend webhook") from exc
 
-    payload = raw_body.decode("utf-8", errors="replace")
     try:
-        # svix 的 verify 只做校验，返回 None；解析 JSON 由调用方完成。
-        Webhook(secret).verify(payload, dict(headers))
-        import json
-
-        parsed = json.loads(payload)
+        # 必须用原始 bytes 验签：先 decode 再验，遇到非 UTF-8 字节会被替换字符
+        # 改写，签名明明是对的也会判失败。svix 的 verify 支持 bytes，只做校验，
+        # 返回 None；解析 JSON 由调用方完成。
+        Webhook(secret).verify(raw_body, dict(headers))
+        parsed = json.loads(raw_body)
     except Exception as exc:  # noqa: BLE001 - svix 的异常类型随版本变化
         raise WebhookVerificationError(f"签名验证失败：{type(exc).__name__}") from exc
     return parsed
@@ -111,13 +111,21 @@ class ResendClient:
         content_type = str(attachment.get("content_type") or "application/octet-stream")
         if not url:
             raise ResendError(f"附件 {filename} 没有 download_url")
-        response = await self._httpx().get(url)
-        if response.status_code >= 400:
-            raise ResendError(f"下载附件失败 HTTP {response.status_code}: {filename}")
-        data = response.content
-        if len(data) > MAX_ATTACHMENT_BYTES:
-            raise ResendError(f"附件超过 {MAX_ATTACHMENT_BYTES // 1024 // 1024}MB：{filename}")
-        return MailAttachment(filename=filename, content_type=content_type, data=data)
+        # 边读边计数：先整包读进内存再判断大小，遇到超大附件/压缩包炸弹时
+        # 内存已经吃掉了，限制形同虚设。
+        chunks: list[bytes] = []
+        total = 0
+        async with self._httpx().stream("GET", url) as response:
+            if response.status_code >= 400:
+                raise ResendError(f"下载附件失败 HTTP {response.status_code}: {filename}")
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_ATTACHMENT_BYTES:
+                    raise ResendError(
+                        f"附件超过 {MAX_ATTACHMENT_BYTES // 1024 // 1024}MB：{filename}"
+                    )
+                chunks.append(chunk)
+        return MailAttachment(filename=filename, content_type=content_type, data=b"".join(chunks))
 
     async def fetch_inbound(self, email_id: str) -> InboundEmail:
         """把 Resend 收件详情转换成项目统一的 InboundEmail。"""

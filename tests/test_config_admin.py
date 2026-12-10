@@ -78,6 +78,34 @@ def test_backup_written_before_change(tmp_path, env_file, monkeypatch) -> None:
     assert report.backup.parent == backup_dir
 
 
+def test_atomic_write_keeps_env_private_mode(env_file) -> None:
+    """保存 .env 不能把 600 悄悄变成 644：里面是模型 Key 和邮箱口令。"""
+    env_file.chmod(0o600)
+
+    config_admin.write_env({"LLM_MODE": "off"}, path=env_file, backup=False)
+
+    assert (env_file.stat().st_mode & 0o777) == 0o600
+
+
+def test_new_env_file_defaults_to_private_mode(tmp_path) -> None:
+    target = tmp_path / ".env"
+
+    config_admin.write_env({"LLM_MODE": "off"}, path=target, backup=False)
+
+    assert (target.stat().st_mode & 0o777) == 0o600
+
+
+def test_backup_of_env_is_private(tmp_path, env_file, monkeypatch) -> None:
+    """备份同样是明文密钥，权限必须跟原文件一样紧。"""
+    backup_dir = tmp_path / "backup"
+    monkeypatch.setattr(config_admin, "BACKUP_DIR", backup_dir)
+
+    report = config_admin.write_env({"LLM_MODE": "off"}, path=env_file)
+
+    assert report.backup is not None
+    assert (report.backup.stat().st_mode & 0o777) == 0o600
+
+
 def test_value_with_hash_is_quoted_and_round_trips(env_file) -> None:
     tricky = "abc#def ghi"
     config_admin.write_env({"NOTE": tricky}, path=env_file, backup=False)

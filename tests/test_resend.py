@@ -95,6 +95,56 @@ async def test_process_event_marks_processed(container, monkeypatch) -> None:
     assert status == "processed"
 
 
+async def test_failed_event_counts_one_attempt_per_call(container, monkeypatch) -> None:
+    """一次失败只能记一次尝试，否则 5 次上限实际 3 次就进 dead。"""
+    from service import resend_inbound
+
+    class BoomClient:
+        def __init__(self, settings):
+            self.settings = settings
+
+        async def fetch_inbound(self, email_id: str) -> InboundEmail:
+            raise RuntimeError("network down")
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(resend_inbound, "ResendClient", BoomClient)
+    async with container.session_factory() as session:
+        service = resend_inbound.ResendInboundService(session, container)
+        event = await service.enqueue(
+            {"type": "email.received", "data": {"email_id": "email-boom"}},
+            event_id="evt-boom",
+        )
+        assert event is not None
+        first = await service.process_event(event)
+        second = await service.process_event(event)
+        await session.refresh(event)
+        assert first == "retryable"
+        assert second == "retryable"
+        assert event.attempts == 2, "两次失败应只累计 2 次尝试"
+        await service.aclose()
+
+
+async def test_download_attachment_rejects_oversize(monkeypatch) -> None:
+    import httpx
+
+    from client import resend as resend_module
+    from client.resend import ResendClient, ResendError
+
+    monkeypatch.setattr(resend_module, "MAX_ATTACHMENT_BYTES", 4)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"12345"))
+    client = ResendClient(
+        Settings(_env_file=None, resend_api_key="re_test"),
+        client=httpx.AsyncClient(transport=transport),
+    )
+    with pytest.raises(ResendError, match="超过"):
+        await client.download_attachment(
+            {"download_url": "https://files.example.com/a", "filename": "a.bin"}
+        )
+    await client.aclose()
+
+
 async def test_fetch_inbound_maps_headers_and_attachments(monkeypatch) -> None:
     from client.mailbox import MailAttachment
     from client.resend import ResendClient
