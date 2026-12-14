@@ -24,7 +24,8 @@
 ----
     # 1) 建库（一次性）
     docker exec pgsql psql -U postgres -c "CREATE DATABASE hr_ai_robot_bulk;"
-    # 2) 跑
+    # 2) 在本地环境设置 BULK_IMPORT_DATABASE_URL，再运行
+    #    URL 必须指向本机独占的 *_bulk 库；勿把真实口令写入文档或日志
     .venv/Scripts/python.exe scripts/simulate_mass_import.py --count 100
     # 3) 核对
     docker exec pgsql psql -U postgres -d hr_ai_robot_bulk -c "select count(*) from candidates;"
@@ -38,6 +39,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import os
+import re
 import statistics
 import sys
 import time
@@ -49,6 +52,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+from sqlalchemy.exc import ArgumentError  # noqa: E402
 
 from client.mailbox import InboundEmail, MailAttachment  # noqa: E402
 from config.settings import Settings  # noqa: E402
@@ -220,10 +225,36 @@ def _enable_legacy_parse() -> None:
     IngestionService._parse_resume_safely = legacy
 
 
+def _bulk_database_url(db: str) -> str:
+    """仅为独占本机压测库载入 DSN，不把输入带入错误消息。"""
+    raw = os.environ.get("BULK_IMPORT_DATABASE_URL", "").strip()
+    if not raw:
+        raise ValueError("请设置 BULK_IMPORT_DATABASE_URL，指向本地独立压测库")
+    try:
+        url = make_url(raw)
+        valid_port = url.port is None or 1 <= url.port <= 65535
+    except (ArgumentError, ValueError):
+        raise ValueError("压测库连接配置无效") from None
+    if (
+        url.drivername != "postgresql+asyncpg"
+        or url.host not in {"localhost", "127.0.0.1", "::1"}
+        or url.query
+        or not valid_port
+        or not re.fullmatch(r"[a-z][a-z0-9_]*_bulk", db)
+        or url.database != db
+    ):
+        raise ValueError("压测仅允许连接本地独占的 *_bulk 库，且 URL 库名须与 --db 一致")
+    return raw
+
+
+def _show_database(db: str) -> None:
+    print(f" 库：{db}（本机压测库）")
+
+
 async def run(db: str, count: int, *, legacy: bool = False) -> int:
+    url = _bulk_database_url(db)
     if legacy:
         _enable_legacy_parse()
-    url = f"postgresql+asyncpg://postgres:mxc808808@localhost:5432/{db}"
     settings = Settings(
         database_url=url,
         llm_mode="off",       # 纯规则抽取：可重复、不花钱
@@ -237,7 +268,7 @@ async def run(db: str, count: int, *, legacy: bool = False) -> int:
     batch = generate_batch(count)
     print("=" * 78)
     print(f" 批量导入压测：{len(batch)} 封邮件 → {db}")
-    print(f" 库：{url}")
+    _show_database(db)
     print(f" 邮件模式：mock ｜ LLM：off（纯规则抽取）")
     print(f" 解析策略：{'LEGACY（所有格式一律 spawn 子进程）' if legacy else 'OPTIMIZED（纯文本主进程 / 二进制子进程）'}")
     print("=" * 78)
@@ -353,6 +384,10 @@ def main() -> int:
     parser.add_argument("--db", default=DEFAULT_DB, help=f"目标库（默认 {DEFAULT_DB}）")
     parser.add_argument("--legacy", action="store_true", help="用优化前的全量子进程解析跑基线")
     args = parser.parse_args()
+    try:
+        _bulk_database_url(args.db)
+    except ValueError as exc:
+        parser.error(str(exc))
     return asyncio.run(run(args.db, args.count, legacy=args.legacy))
 
 

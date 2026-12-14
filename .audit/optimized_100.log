@@ -1,6 +1,6 @@
 ==============================================================================
  批量导入压测：100 封邮件 → hr_ai_robot_bulk
- 库：postgresql+asyncpg://postgres:mxc808808@localhost:5432/hr_ai_robot_bulk
+ 库：postgresql+asyncpg://postgres:<LOCAL_DB_PASSWORD>@localhost:5432/hr_ai_robot_bulk
  邮件模式：mock ｜ LLM：off（纯规则抽取）
  解析策略：OPTIMIZED（纯文本主进程 / 二进制子进程）
 ==============================================================================
